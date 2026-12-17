@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="ProjectModuleManager">
+    <modules>
+      <module fileurl="file://$PROJECT_DIR$/.idea/ArrowV2.iml" filepath="$PROJECT_DIR$/.idea/ArrowV2.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/modules/915952115/ArrowV2Fabric.main.iml" filepath="$PROJECT_DIR$/.idea/modules/915952115/ArrowV2Fabric.main.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/modules/915952115/ArrowV2Fabric.test.iml" filepath="$PROJECT_DIR$/.idea/modules/915952115/ArrowV2Fabric.test.iml" />
+    </modules>
+  </component>
+</project>

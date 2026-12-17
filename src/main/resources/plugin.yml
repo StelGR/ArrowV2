@@ -1,0 +1,24 @@
+main: me.arrow.backend.bukkit.ArrowBukkitPlugin
+name: ArrowV2
+version: aaaeq
+api-version: '1.13'
+authors: [Stel]
+prefix: ArrowV2
+description: Packet based anticheat that bans sad people
+load: STARTUP
+folia-supported: true
+softdepend:
+  - floodgate
+  - Geyser
+  - Geyser-Spigot
+  - ViaVersion
+  - PacketEvents
+commands:
+  arrow:
+    description: The main anticheat command!
+  stuck:
+    description: Teleport to spawn (Test Server Mode Only)
+permissions:
+  arrow.commands.velocityalerts:
+    description: Toggle cross-server Arrow alerts for yourself
+    default: op
