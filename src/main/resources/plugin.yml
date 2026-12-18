@@ -1,6 +1,6 @@
 main: me.arrow.backend.bukkit.ArrowBukkitPlugin
 name: ArrowV2
-version: aaaeq
+version: aaaeu
 api-version: '1.13'
 authors: [Stel]
 prefix: ArrowV2

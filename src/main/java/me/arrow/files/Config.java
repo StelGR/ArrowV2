@@ -136,18 +136,18 @@ public class Config implements Initializer {
         BENCHMARK_ENABLED("benchmark.enabled", false, "Should we benchmark the anticheat? only enable if you are having performance issues, and want to diagnose"),
         CHUNK_CACHE_PROFILER_ENABLED("benchmark.chunk_cache_enabled", false, "Collect chunk cache timing statistics in /arrow profiler."),
 
-        SIMULATION_MODE("simulation_mode", false, "Should we enable simulation mode (parody)"),
+        SIMULATION_MODE("simulation_mode", false, "Enable simulation mode even when the movement engine is available. Local prediction is automatic when the engine is unavailable."),
         CANCEL_DUPLICATE_PACKET("cancel_duplicate_packet", true, "Should duplicate 1.17+ movement packets (from item use, attack, or bow spam) be cancelled? Recommended: true"),
 
         NEURAL("neural", "", "Neural Network Settings"),
         NEURAL_SERVER_URL("neural.server_url", "https://cloud.arrow-anticheat.xyz/", "The URL of the neural network inference server.", "Training is controlled from the server itself"),
         NEURAL_DAMAGE_REDUCTION("neural.damage_reduction", true, "Should suspicious players with low trust factor have their damage reduced?", "At 50 trust: 100% damage, for every 10 trust lost under 50, damage is reduced by 10% (down to 0% at -50 trust)."),
 
-        MOVEMENT_ENGINE("movement_engine", "", "Remote movement evaluator settings"),
-        MOVEMENT_ENGINE_ENABLED("movement_engine.enabled", true, "Send migrated movement-check frames to the separate evaluator process."),
-        MOVEMENT_ENGINE_URL("movement_engine.url", "http://127.0.0.1:8765/v1/movement/evaluate", "Evaluator endpoint. Plain HTTP is allowed only for loopback; use HTTPS for cloud endpoints."),
+        MOVEMENT_ENGINE("movement_engine", "", "Cloud movement checks"),
+        MOVEMENT_ENGINE_ENABLED("movement_engine.enabled", true, "Use cloud movement checks when an API key is configured. Disable for local prediction only."),
+        MOVEMENT_ENGINE_URL("movement_engine.url", "https://cloud.arrow-anticheat.xyz/evaluate_movement", "Evaluator endpoint. Plain HTTP is allowed only for loopback; use HTTPS for cloud endpoints."),
         MOVEMENT_ENGINE_SERVER_ID("movement_engine.server_id", "Server", "Unique id for this Minecraft server when several servers share one evaluator."),
-        MOVEMENT_ENGINE_API_KEY("movement_engine.api_key", "", "Shared key for remote movement evaluators; leave blank for loopback development."),
+        MOVEMENT_ENGINE_API_KEY("movement_engine.api_key", "", "Private movement API key (exactly 32 characters). Leave blank for local prediction only, including on localhost."),
 
         DEBUG("debug", false, "DO NOT TOUCH UNLESS YOU KNOW WHAT YOU ARE DOING"),
         ERROR_REPORTING("error_reporting", false, "Enable Arrow's custom, contextual error reports. When disabled, Arrow suppresses its own error output.");

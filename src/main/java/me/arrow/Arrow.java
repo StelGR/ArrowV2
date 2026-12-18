@@ -25,7 +25,7 @@ import me.arrow.managers.themes.ThemeManager;
 import me.arrow.backend.bukkit.listener.BukkitThreadListener;
 import me.arrow.core.thread.ThreadManager;
 import me.arrow.backend.bukkit.nms.NmsManager;
-import me.arrow.playerdata.cache.ChunkCache;import me.arrow.playerdata.data.impl.RodData;
+import me.arrow.playerdata.cache.ChunkCache;
 import me.arrow.playerdata.processors.impl.CollisionProcessor;
 import me.arrow.tasks.LogsTask;
 import me.arrow.tasks.TickTask;
@@ -37,6 +37,7 @@ import me.arrow.utils.customutils.GeyserConfigEnforcer;
 import me.arrow.utils.customutils.GuiStuff.GuiListener;
 import me.arrow.utils.customutils.GuiStuff.GuiManager;
 import me.arrow.utils.customutils.OtherUtility;
+import me.arrow.utils.customutils.PacketEventsLogFilter;
 import me.arrow.utils.customutils.animationSystem.AnimationManager;
 import me.arrow.backend.bukkit.PlatformBackend;
 import me.arrow.utils.versionutils.impl.VelocityClientVersionBridge;
@@ -263,6 +264,8 @@ public class Arrow {
             PacketEvents.getAPI().load();
             PacketEvents.getAPI().init();
 
+            PacketEventsLogFilter.install(PacketEvents.getAPI().getSettings());
+
             if (PacketEvents.getAPI().getServerManager().getVersion().isOlderThan(ServerVersion.V_1_8)) {
                 OtherUtility.log(translate("&cUNSUPPORTED MINECRAFT VERSION, DISABLING"));
                 getInstance().onDisable();
@@ -447,6 +450,7 @@ public class Arrow {
                     PacketEvents.getAPI().getEventManager().unregisterListener(chunkCachePacketListener);
                     chunkCachePacketListener = null;
                 }
+                PacketEventsLogFilter.uninstall();
             }
         } catch (Throwable failure) {
             ErrorMonitor.report("Lifecycle", "unregister-packet-listeners", failure,

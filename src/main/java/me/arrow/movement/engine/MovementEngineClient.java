@@ -65,12 +65,8 @@ public class MovementEngineClient {
         this.endpoint = validateEndpoint(endpoint);
         this.healthEndpoint = createHealthEndpoint(this.endpoint);
         String configuredKey = apiKey == null ? "" : apiKey.trim();
-        boolean loopbackEndpoint = isLoopbackHost(this.endpoint.getHost());
-        if (configuredKey.isEmpty() && !loopbackEndpoint) {
-            throw new IllegalArgumentException("Movement evaluator API key is required for non-loopback endpoints.");
-        }
-        if (!configuredKey.isEmpty() && configuredKey.length() < 32) {
-            throw new IllegalArgumentException("Movement evaluator API key must be at least 32 characters.");
+        if (!configuredKey.matches("[!-~]{32}")) {
+            throw new IllegalArgumentException("Movement evaluator API key must be exactly 32 printable ASCII characters.");
         }
         if (serverId == null || serverId.trim().isEmpty()) {
             throw new IllegalArgumentException("Movement evaluator server id is empty.");
@@ -329,7 +325,7 @@ public class MovementEngineClient {
             connection.setRequestMethod("POST");
             connection.setUseCaches(false);
             connection.setInstanceFollowRedirects(false);
-            if (!apiKey.isEmpty()) connection.setRequestProperty("Authorization", "Bearer " + apiKey);
+            connection.setRequestProperty("Authorization", "Bearer " + apiKey);
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             connection.setRequestProperty("Accept", "application/json");
             connection.setDoOutput(true);
@@ -391,8 +387,8 @@ public class MovementEngineClient {
             if (url.getUserInfo() != null || url.getQuery() != null || url.getRef() != null) {
                 throw new IllegalArgumentException("Movement evaluator URL cannot contain credentials, query, or fragment data.");
             }
-            if (!"/v1/movement/evaluate".equals(url.getPath())) {
-                throw new IllegalArgumentException("Movement evaluator URL must end in /v1/movement/evaluate.");
+            if (!"/evaluate_movement".equals(url.getPath()) && !"/v1/movement/evaluate".equals(url.getPath())) {
+                throw new IllegalArgumentException("Movement evaluator URL must end in /evaluate_movement or /v1/movement/evaluate.");
             }
             return url;
         } catch (IOException exception) {

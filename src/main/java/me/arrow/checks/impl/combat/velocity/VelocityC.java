@@ -54,6 +54,8 @@ public class VelocityC extends Check {
         if (!MovementEngineManager.isSimulationModeEnabled()) {
             resetVerticalState(0, 0);
             resetHorizontalState();
+            verticalViolations = 0.0D;
+            horizontalViolations = 0.0D;
             attacks = 0;
             return;
         }
@@ -213,7 +215,10 @@ public class VelocityC extends Check {
                 }
             } else {
                 resetVerticalState(dClientKb, 1);
+                this.verticalViolations = Math.max(this.verticalViolations - 0.125D, 0.0D);
             }
+        } else {
+            this.verticalViolations = Math.max(this.verticalViolations - 0.125D, 0.0D);
         }
     }
 
@@ -313,7 +318,11 @@ public class VelocityC extends Check {
                     } else {
                         this.horizontalViolations = Math.max(this.horizontalViolations - 0.075D, 0.0D);
                     }
+                } else {
+                    this.horizontalViolations = Math.max(this.horizontalViolations - 0.075D, 0.0D);
                 }
+            } else {
+                this.horizontalViolations = Math.max(this.horizontalViolations - 0.075D, 0.0D);
             }
 
             if (profile.getVelocityData().getVelocityTicks() > 8) {
@@ -321,6 +330,7 @@ public class VelocityC extends Check {
             }
         } else {
             resetHorizontalState();
+            this.horizontalViolations = Math.max(this.horizontalViolations - 0.075D, 0.0D);
         }
     }
 

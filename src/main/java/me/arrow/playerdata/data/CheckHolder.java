@@ -53,6 +53,7 @@ import me.arrow.checks.impl.simulation.World;
 import me.arrow.checks.types.Check;
 import me.arrow.core.movement.CloudData;
 import me.arrow.movement.engine.MovementEngineClient;
+import me.arrow.movement.engine.MovementEngineManager;
 import me.arrow.managers.profile.Profile;
 import me.arrow.utils.customutils.OtherUtility;
 
@@ -91,7 +92,9 @@ public class CheckHolder {
 
     public void runChecks(PacketReceiveEvent event) {
         boolean movementPacket = OtherUtility.isFlying(event.getPacketType());
-        if (movementPacket) beginMovementFrame();
+        boolean sendFrame = movementPacket && MovementEngineManager.getClient() != null;
+        if (sendFrame) beginMovementFrame();
+        else if (movementPacket) cloudData = null;
 
         for (int i = 0; i < this.checksSize; i++) {
             Check check = this.checks[i];
@@ -106,7 +109,7 @@ public class CheckHolder {
 
         // The shared movement sender runs after packet-local movement contributors,
         // so their calculations and debug snapshots are part of this same frame.
-        if (movementPacket && containsCheck(this.movementCheck)) {
+        if (sendFrame && containsCheck(this.movementCheck)) {
             long profiler = Profiler.start();
             try {
                 this.movementCheck.handle(event);

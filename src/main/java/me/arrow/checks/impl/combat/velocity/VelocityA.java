@@ -34,6 +34,7 @@ public class VelocityA extends Check {
     private double explosionVerticalBuffer, fallVelocityBuffer, pendingExplosionVelocity, bestExplosionResponse;
     private int pendingExplosionTicks;
     private boolean pendingExplosionCollisionLimited;
+    private boolean wasNearWebs;
 
     private static final Set<EntityDamageEvent.DamageCause> IGNORED_CAUSES = buildIgnoredCauses();
 
@@ -70,11 +71,28 @@ public class VelocityA extends Check {
 
     @Override
     public void handle(PacketReceiveEvent event) {
-        if (!isMovement(event) || profile.isExempt().isVehicle()) {
+        if (!isMovement(event)) {
             return;
         }
 
         MovementData movementData = profile.getMovementData();
+        boolean nearWebs = movementData.isNearWebs();
+        boolean webAffected = nearWebs || wasNearWebs;
+        wasNearWebs = nearWebs;
+
+        if (webAffected) {
+            clearPendingExplosion();
+            decayNormalBuffers(0.5D);
+            groundSpoofBuffer = Math.max(0.0D, groundSpoofBuffer - 0.5D);
+            fallVelocityBuffer = Math.max(0.0D, fallVelocityBuffer - 0.5D);
+            explosionVerticalBuffer = Math.max(0.0D, explosionVerticalBuffer - 0.5D);
+            return;
+        }
+
+        if (profile.isExempt().isVehicle()) {
+            return;
+        }
+
         VelocityData velocityData = profile.getVelocityData();
 
         if (movementData.getSinceTeleportTicks() <= 2) return;
@@ -126,8 +144,7 @@ public class VelocityA extends Check {
             return;
         }
 
-        if (movementData.isNearWebs() ||
-         movementData.getSinceGlidingTicks() < 30) return;
+        if (movementData.getSinceGlidingTicks() < 30) return;
 
         int selfBowPunchLevel = lastDamageCause == EntityDamageEvent.DamageCause.PROJECTILE
                 ? profile.getDamageData().getSelfBowPunchLevel(damageWindow)

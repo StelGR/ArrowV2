@@ -19,12 +19,17 @@ public class MovementEngineManager {
     public static synchronized void initialize() {
         shutdown();
         if (!Config.Setting.MOVEMENT_ENGINE_ENABLED.getBoolean()) {
-            OtherUtility.log("[ArrowV2] Movement evaluator is disabled in config; migrated checks will not evaluate.");
+            OtherUtility.log("[ArrowV2] Cloud movement checks disabled. Using local prediction only.");
+            return;
+        }
+
+        String apiKey = Config.Setting.MOVEMENT_ENGINE_API_KEY.getString();
+        if (apiKey == null || apiKey.trim().isEmpty()) {
+            OtherUtility.log("[ArrowV2] No movement API key configured. Using local prediction only.");
             return;
         }
 
         String endpoint = Config.Setting.MOVEMENT_ENGINE_URL.getString();
-        String apiKey = Config.Setting.MOVEMENT_ENGINE_API_KEY.getString();
         String serverId = Config.Setting.MOVEMENT_ENGINE_SERVER_ID.getString();
         try {
             client = new MovementEngineClient(endpoint, apiKey, serverId);

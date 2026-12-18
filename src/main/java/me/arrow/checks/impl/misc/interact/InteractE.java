@@ -9,10 +9,8 @@ import io.github.retrooper.packetevents.util.SpigotConversionUtil;
 import me.arrow.core.check.annotation.Experimental;
 import me.arrow.core.check.CheckType;
 import me.arrow.checks.types.Check;
-import me.arrow.enums.MsgType;
 import me.arrow.managers.profile.Profile;
 import me.arrow.playerdata.cache.ChunkCache;
-import me.arrow.utils.custom.materials.MaterialType;
 import org.bukkit.Material;
 import com.github.retrooper.packetevents.protocol.item.ItemStack;
 import com.github.retrooper.packetevents.protocol.player.InteractionHand;
@@ -88,10 +86,7 @@ public class InteractE extends Check {
                 && isKnownAir(world, x + 1, y, z) && isKnownAir(world, x - 1, y, z)
                 && isKnownAir(world, x, y + 1, z) && isKnownAir(world, x, y - 1, z)
                 && isKnownAir(world, x, y, z + 1) && isKnownAir(world, x, y, z - 1)) {
-            fail("Air Place", "x " + MsgType.MAIN_THEME_COLOR.getMessage() + x
-                    + "\ny " + MsgType.MAIN_THEME_COLOR.getMessage() + y
-                    + "\nz " + MsgType.MAIN_THEME_COLOR.getMessage() + z
-                    + "\nplacedBlock " + MsgType.MAIN_THEME_COLOR.getMessage() + placedMat.name());
+            event.setCancelled(true);
         }
     }
 
