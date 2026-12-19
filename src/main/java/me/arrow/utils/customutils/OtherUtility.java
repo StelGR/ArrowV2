@@ -6,7 +6,7 @@ import com.github.retrooper.packetevents.protocol.packettype.PacketType;
 import com.github.retrooper.packetevents.protocol.packettype.PacketTypeCommon;
 import me.arrow.Arrow;
 import me.arrow.enums.MsgType;
-import me.arrow.enums.Permissions;
+import me.arrow.managers.AlertManager.Recipient;
 import me.arrow.managers.profile.Profile;
 import me.arrow.backend.bukkit.PlatformBackend;
 import me.arrow.utils.custom.materials.MaterialType;
@@ -86,30 +86,8 @@ public class OtherUtility {
                         + data
         );
 
-        for (Profile profile : Arrow.getInstance()
-                .getProfileManager()
-                .getProfileMap()
-                .values()) {
-
-            if (profile == null) {
-                continue;
-            }
-
-            Player player = profile.getPlayer();
-
-            if (player == null || !player.isOnline()) {
-                continue;
-            }
-
-            if (!profile.isSetbackDebug()) {
-                continue;
-            }
-
-            if (!player.hasPermission(Permissions.SETBACKS.getPermission())) {
-                continue;
-            }
-
-            player.sendMessage(formatted);
+        for (Recipient staff : Arrow.getInstance().getAlertManager().recipients()) {
+            if (staff.setbacks && staff.player.isOnline()) staff.player.sendMessage(formatted);
         }
     }
 

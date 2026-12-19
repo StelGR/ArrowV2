@@ -261,10 +261,9 @@ public class Arrow {
 
         TaskUtils.taskLater(() -> {
             PacketEvents.setAPI(SpigotPacketEventsBuilder.build(Arrow.getInstance().getHost()));
+            PacketEventsLogFilter.install(PacketEvents.getAPI().getSettings());
             PacketEvents.getAPI().load();
             PacketEvents.getAPI().init();
-
-            PacketEventsLogFilter.install(PacketEvents.getAPI().getSettings());
 
             if (PacketEvents.getAPI().getServerManager().getVersion().isOlderThan(ServerVersion.V_1_8)) {
                 OtherUtility.log(translate("&cUNSUPPORTED MINECRAFT VERSION, DISABLING"));

@@ -261,6 +261,7 @@ public class TeleportData implements Data {
     }
 
     private void handleFlying(WrapperPlayClientPlayerFlying packet) {
+
         teleportTicks++;
         teleportAppliedThisTick = false;
 
@@ -473,7 +474,7 @@ public class TeleportData implements Data {
 
     private int getTeleportTimeoutTicks() {
         int pingTicks = profile.getConnectionData() != null ? profile.getConnectionData().getClientTickTrans() : 1;
-        return Math.min(100, Math.max(20, 10 + (pingTicks * 4)));
+        return Math.min(pingTicks, 20);
     }
 
     /**
@@ -482,7 +483,7 @@ public class TeleportData implements Data {
      */
     private int getLagCompensatedExemptTicks() {
         int pingTicks = profile.getConnectionData() != null ? profile.getConnectionData().getClientTickTrans() : 1;
-        return Math.min(20, Math.max(5, (pingTicks / 2) + 4));
+        return Math.min(pingTicks, 10);
     }
 
     @Getter
@@ -501,10 +502,6 @@ public class TeleportData implements Data {
         private int ageFlyingTicks;
         @lombok.Setter
         private boolean setback;
-
-        public boolean isSetback() {
-            return setback;
-        }
 
         public TeleportRecord(int teleportId, Vector targetPosition, float targetYaw, float targetPitch,
                               long sendTimestamp, UUID targetWorldId) {

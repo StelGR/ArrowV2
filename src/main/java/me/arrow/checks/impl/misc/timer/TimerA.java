@@ -7,13 +7,10 @@ import me.arrow.Arrow;
 import me.arrow.core.check.CheckType;
 import me.arrow.checks.types.Check;
 import me.arrow.enums.MsgType;
-import me.arrow.enums.Permissions;
 import me.arrow.managers.profile.Profile;
-import me.arrow.backend.bukkit.PlatformBackend;
 import me.arrow.tasks.TickTask;
 import me.arrow.utils.CollisionUtils;
 import me.arrow.utils.customutils.OtherUtility;
-import org.bukkit.entity.Player;
 
 public class TimerA extends Check {
 
@@ -64,20 +61,7 @@ public class TimerA extends Check {
             if (increaseBuffer() > 50) {
                 profile.kick("Your ping is constantly very high (>= 1000), do something about it.");
                 profile.setPingkicked(true);
-                for (Player staff : PlatformBackend.get().getServer().getOnlinePlayers()) {
-
-                    final Profile staffProfile = Arrow.getInstance().getProfileManager().getProfile(staff);
-
-                    if (staffProfile == null || !staffProfile.isAlerts()) {
-                        continue;
-                    }
-
-                    if (!staff.hasPermission(Permissions.ALERTS.getPermission())) {
-                        continue;
-                    }
-
-                    staff.sendMessage(OtherUtility.translate(MsgType.PREFIX.getMessage() + profile.getPlayer().getDisplayName() + MsgType.MAIN_THEME_COLOR.getMessage() + " was kicked due to ping timeout."));
-                }
+                Arrow.getInstance().getAlertManager().broadcast(OtherUtility.translate(MsgType.PREFIX.getMessage() + profile.getPlayer().getDisplayName() + MsgType.MAIN_THEME_COLOR.getMessage() + " was kicked due to ping timeout."));
             }
         } else {
             decreaseBufferBy(2);

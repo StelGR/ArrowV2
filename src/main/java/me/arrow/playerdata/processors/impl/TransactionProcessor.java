@@ -8,15 +8,12 @@ import lombok.Getter;
 import lombok.Setter;
 import me.arrow.Arrow;
 import me.arrow.enums.MsgType;
-import me.arrow.enums.Permissions;
 import me.arrow.files.Config;
 import me.arrow.managers.logs.PlayerLog;
 import me.arrow.managers.profile.Profile;
 import me.arrow.managers.profiler.Profiler;
-import me.arrow.backend.bukkit.PlatformBackend;
 import me.arrow.utils.TaskUtils;
 import me.arrow.utils.customutils.OtherUtility;
-import org.bukkit.entity.Player;
 
 // a transaction processor that has brain damage slightly, only slightly though, please fix it for bedrock players, as without this all velocity calculation
 // becomes impossible on bedrock, as we use transactions to verify velocity, no you can't cancel them for ever cus it will kick you
@@ -234,20 +231,7 @@ public class TransactionProcessor implements Runnable {
                                 + ", id=" + (currentModernTransaction ? currentIntId : currentShortId))
                 ));
 
-                for (Player staff : PlatformBackend.get().getServer().getOnlinePlayers()) {
-
-                    final Profile staffProfile = Arrow.getInstance().getProfileManager().getProfile(staff);
-
-                    if (staffProfile == null || !staffProfile.isAlerts()) {
-                        continue;
-                    }
-
-                    if (!staff.hasPermission(Permissions.ALERTS.getPermission())) {
-                        continue;
-                    }
-
-                    staff.sendMessage(OtherUtility.translate(MsgType.PREFIX.getMessage() + profile.getPlayer().getDisplayName() + MsgType.MAIN_THEME_COLOR.getMessage() + " was kicked due to transaction timeout."));
-                }
+                Arrow.getInstance().getAlertManager().broadcast(OtherUtility.translate(MsgType.PREFIX.getMessage() + profile.getPlayer().getDisplayName() + MsgType.MAIN_THEME_COLOR.getMessage() + " was kicked due to transaction timeout."));
             }
         } catch (Exception e) {
             me.arrow.managers.errors.ErrorMonitor.report("TransactionProcessor", "handle-transaction-timeout",

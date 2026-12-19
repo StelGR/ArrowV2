@@ -65,5 +65,6 @@ public class SetbacksCommand extends SubCommand {
 
             sender.sendMessage(translate(MsgType.PREFIX.getMessage() + "&aYou have enabled Setback debug"));
         }
+        plugin.getAlertManager().refresh(profile);
     }
 }

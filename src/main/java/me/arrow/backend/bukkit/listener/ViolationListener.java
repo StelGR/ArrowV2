@@ -12,7 +12,7 @@ import me.arrow.Arrow;
 import me.arrow.api.events.AnticheatViolationEvent;
 import me.arrow.api.events.VerboseEvent;
 import me.arrow.enums.MsgType;
-import me.arrow.enums.Permissions;
+import me.arrow.managers.AlertManager.Recipient;
 import me.arrow.files.Config;
 import me.arrow.managers.logs.PlayerLog;
 import me.arrow.managers.profile.Profile;
@@ -112,7 +112,6 @@ public class ViolationListener implements Listener {
                         + " ";
 
         String informationFormatted = prefixLines(alert.information, prefixFormatted);
-        String information = prefixLines(alert.information, MsgType.PREFIX.getMessage());
         String playerName = punishedPlayer.getName();
         int vl = alert.vl;
         int maxvl = alert.maxVl;
@@ -149,16 +148,7 @@ public class ViolationListener implements Listener {
         } catch (Throwable ignored) {
         }
 
-        String hoverMessage = MsgType.ALERT_HOVER.getMessage()
-                .replace("%description%", alert.description)
-                .replace("%informationtitleformatted%", informationTitleFormatted)
-                .replace("%informationformatted%", informationFormatted)
-                .replace("%informationtitle%", informationTitle)
-                .replace("%information%", information)
-                .replace("%ping%", ping)
-                .replace("%tps%", tps);
-
-        Component hoverComponent = legacy(format(hoverMessage));
+        Component hoverComponent = null;
         String alertMessage = MsgType.ALERT_MESSAGE.getMessage();
         String formattedDebugString =
                 MsgType.SECOND_THEME_COLOR.getMessage() + "x"
@@ -178,22 +168,22 @@ public class ViolationListener implements Listener {
         String normalMessage = null;
         String debugMessage = null;
 
-        for (UUID staffId : this.plugin.getAlertManager().getPlayersWithAlerts()) {
-            Profile staffProfile = this.plugin.getProfileManager().getProfile(staffId);
-
-            if (staffProfile == null || !staffProfile.isAlerts()) {
-                continue;
+        for (Recipient recipient : this.plugin.getAlertManager().recipients()) {
+            if (!recipient.alerts) continue;
+            Player staff = recipient.player;
+            boolean debug = recipient.debug;
+            boolean hover = recipient.hover;
+            if (hover && hoverComponent == null) {
+                String hoverMessage = MsgType.ALERT_HOVER.getMessage()
+                        .replace("%description%", alert.description)
+                        .replace("%informationtitleformatted%", informationTitleFormatted)
+                        .replace("%informationformatted%", informationFormatted)
+                        .replace("%informationtitle%", informationTitle)
+                        .replace("%information%", prefixLines(alert.information, MsgType.PREFIX.getMessage()))
+                        .replace("%ping%", ping)
+                        .replace("%tps%", tps);
+                hoverComponent = legacy(format(hoverMessage));
             }
-
-            Player staff = staffProfile.getPlayer();
-
-            if (staff == null || !staff.isOnline()
-                    || !staff.hasPermission(Permissions.ALERTS.getPermission())) {
-                continue;
-            }
-
-            boolean debug = staff.hasPermission(Permissions.DEBUG.getPermission());
-            boolean hover = staff.hasPermission(Permissions.HOVER.getPermission());
             String messageToSend;
 
             if (debug) {
@@ -205,9 +195,8 @@ public class ViolationListener implements Listener {
                 }
 
                 messageToSend = debugMessage;
-            } else if (basicCategory != null
-                    && staff.hasPermission(Permissions.BASIC_ALERTS.getPermission())) {
-                int categoryVL = incrementCategoryVL(staffId, basicCategory);
+            } else if (basicCategory != null && recipient.basic) {
+                int categoryVL = incrementCategoryVL(staff.getUniqueId(), basicCategory);
                 String displayCheck = basicCategory
                         + ChatColor.DARK_GRAY + " ["
                         + ChatColor.GRAY + "x"
@@ -283,6 +272,7 @@ public class ViolationListener implements Listener {
 
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onVerbose(VerboseEvent event) {
+        if (!this.plugin.getAlertManager().hasVerboseRecipients()) return;
         VerboseAlert alert = VerboseAlert.from(event);
         this.plugin.getAlertManager().queueVerbose(() -> processVerbose(alert));
     }
@@ -336,21 +326,8 @@ public class ViolationListener implements Listener {
                 .hoverEvent(HoverEvent.showText(hoverComponent))
                 .clickEvent(ClickEvent.runCommand("/tp " + playerName));
 
-        for (UUID staffId : this.plugin.getAlertManager().getPlayersWithAlerts()) {
-            Profile staffProfile = this.plugin.getProfileManager().getProfile(staffId);
-
-            if (staffProfile == null || !staffProfile.isAlerts()) {
-                continue;
-            }
-
-            Player staff = staffProfile.getPlayer();
-
-            if (staff == null || !staff.isOnline()
-                    || !staff.hasPermission(Permissions.VERBOSE.getPermission())) {
-                continue;
-            }
-
-            sendChatPacket(staff, messageComponent);
+        for (Recipient recipient : this.plugin.getAlertManager().recipients()) {
+            if (recipient.verbose) sendChatPacket(recipient.player, messageComponent);
         }
     }
 

@@ -98,7 +98,10 @@ public class TickTask implements Runnable {
 
         // Tick player profiles
         this.plugin.getProfileManager().getProfileMap().values()
-                .forEach(profile -> profile.handleTick(currentTimeMillis));
+                .forEach(profile -> {
+                    profile.handleTick(currentTimeMillis);
+                    this.plugin.getAlertManager().tick(profile);
+                });
     }
 
     // ── TPS helpers ──────────────────────────────────────────────────────

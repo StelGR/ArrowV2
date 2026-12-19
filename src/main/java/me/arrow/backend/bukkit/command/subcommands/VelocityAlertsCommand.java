@@ -60,6 +60,7 @@ public class VelocityAlertsCommand extends SubCommand {
 
         boolean enabled = !profile.isVelocityAlerts();
         profile.setVelocityAlerts(enabled);
+        plugin.getAlertManager().refresh(profile);
         plugin.getProfileManager().saveProfile(profile);
         VelocityAlertBridge.sendPreference(player, enabled);
 

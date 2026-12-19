@@ -5,7 +5,6 @@ import me.arrow.checks.impl.misc.interact.InteractB;
 import me.arrow.checks.types.Check;
 import me.arrow.core.event.CoreEventProcessor;
 import me.arrow.enums.MsgType;
-import me.arrow.enums.Permissions;
 import me.arrow.files.Config;
 import me.arrow.managers.profile.Profile;
 import me.arrow.backend.bukkit.PlatformBackend;
@@ -236,7 +235,7 @@ public class GeneralEventListener implements Listener {
                         TaskUtils.player(receiver, () -> {
                             if (!receiver.isOnline()) return;
 
-                            if (receiver.hasPermission(Permissions.ALERTS.getPermission())) {
+                            if (Arrow.getInstance().getAlertManager().hasAlertsPermission(receiver)) {
                                 receiver.sendMessage(translate(Arrow.getInstance().getThemeManager().getTheme().getPrefix()
                                         + MsgType.MAIN_THEME_COLOR.getMessage() + displayName
                                         + MsgType.SECOND_THEME_COLOR.getMessage() + " is joining with "

@@ -149,7 +149,7 @@ public class SpeedB extends Check {
 
 
     private double getLeniency(double threshold, MovementData movementData, ActionData actionData) {
-        double leniency = threshold;
+        double leniency = threshold + movementData.getHorizontalRounding();
 
         boolean entity = movementData.getSinceCollideTicks() <= 2;
         boolean waterPush = movementData.getSinceNearWaterTicks() <= 4;

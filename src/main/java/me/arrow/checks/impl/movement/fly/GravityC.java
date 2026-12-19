@@ -35,9 +35,6 @@ public class GravityC extends Check {
             if (isExempt(movementData)) {
                 return;
             }
-            if (profile.isBedrockPlayer()) {
-                return;
-            }
 
             double deltaY = movementData.getDeltaY();
             double lastDeltaY = movementData.getLastDeltaY();

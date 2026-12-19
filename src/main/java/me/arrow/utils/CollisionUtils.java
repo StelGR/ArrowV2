@@ -46,9 +46,10 @@ public class CollisionUtils {
     /* Slightly expanded footprint for ceiling collision. */
     private static final double PLAYER_HALF_WIDTH = .300001D;
 
-    /* Use the 0.6-wide player body plus a small edge allowance for packet rounding. */
+    /* Expand the search only. Side contact with a pillar must never count as footing. */
     private static final double GROUND_PLAYER_HALF_WIDTH = .3D;
-    private static final double GROUND_SUPPORT_EDGE_TOLERANCE = .1D;
+    private static final double GROUND_OVERLAP_EPSILON = 1.0E-7D;
+    private static final double GROUND_SEARCH_MARGIN = .1D;
     private static final double GROUND_SUPPORT_VERTICAL_TOLERANCE = .05D;
     private static final double GROUND_DESCENT_EPSILON = 1.0E-5D;
     /* Fences, walls, and closed gates have a collision top 1.5 blocks above their base. */
@@ -379,6 +380,11 @@ public class CollisionUtils {
     public static boolean isStandingOnWater(final CustomLocation loc,
                                             final CollisionUtils.NearbyBlocksResult nearby,
                                             final Predicate<Material> predicate) {
+        return isStandingOnWater(loc, nearby, predicate, true);
+    }
+
+    public static boolean isStandingOnWater(CustomLocation loc, NearbyBlocksResult nearby,
+                                            Predicate<Material> predicate, boolean includeWaterlogged) {
         if (loc == null || predicate == null) return false;
 
         final int baseX = loc.getBlockX();
@@ -397,7 +403,7 @@ public class CollisionUtils {
                 Material blockMat = getMaterial(blockLoc);
                 if (blockMat != null && blockMat != Material.AIR) {
                     anyCandidateChecked = true;
-                    if (CollisionUtils.hasWaterUnder(loc, blockLoc) && (predicate.test(blockMat) || isWaterLogged(blockLoc))) {
+                    if (CollisionUtils.hasWaterUnder(loc, blockLoc) && (predicate.test(blockMat) || (includeWaterlogged && isWaterLogged(blockLoc)))) {
                         return true;
                     }
                 }
@@ -405,7 +411,7 @@ public class CollisionUtils {
         }
 
         if (!anyCandidateChecked && nearby != null) {
-            if (nearby.isNearWaterLogged()) return true;
+            if (includeWaterlogged && nearby.isNearWaterLogged()) return true;
             if (CollisionUtils.hasBlockUnder2(loc, loc.clone().subtract(0, 1, 0))) {
                 for (Material m : nearby.getBlockTypes()) {
                     if (predicate.test(m)) return true;
@@ -416,11 +422,55 @@ public class CollisionUtils {
         return false;
     }
 
+    public static double lavaDepth(CustomLocation location, double halfWidth, double height, boolean legacy) {
+        if (location == null || location.getWorld() == null) return 0.0D;
+        String world = location.getWorld().getName();
+        ChunkCache cache = ChunkCache.get();
+        double width = halfWidth - (legacy ? 0.1D : 0.001D);
+        double inset = legacy ? 0.4D : 0.001D;
+        double depth = 0.0D;
+        for (int x = floor(location.getX() - width); x <= floor(location.getX() + width); x++) {
+            for (int z = floor(location.getZ() - width); z <= floor(location.getZ() + width); z++) {
+                for (int y = floor(location.getY() + inset); y <= floor(location.getY() + height - inset); y++) {
+                    if (!ChunkCache.isLavaMaterial(cache.getBlock(world, x, y, z))) continue;
+                    int level = cache.getFluidLevel(world, x, y, z);
+                    if (level < 0) level = cache.getLegacyBlockData(world, x, y, z);
+                    double surface = ChunkCache.isLavaMaterial(cache.getBlock(world, x, y + 1, z))
+                            ? 1.0D : (8 - (level > 0 && level < 8 ? level : 0)) / 9.0D;
+                    depth = Math.max(depth, y + surface - location.getY());
+                }
+            }
+        }
+        return depth > inset ? depth : 0.0D;
+    }
+
+    /** Legacy material acceleration uses occupied cells in a vertically contracted standing box. */
+    public static boolean isInsideLegacyWater(CustomLocation location) {
+        if (location == null || location.getWorld() == null) return false;
+        String world = location.getWorld().getName();
+        ChunkCache cache = ChunkCache.get();
+        double width = 0.3F - 0.001D;
+        int bottom = floor(location.getY() + 0.4F + 0.001D);
+        int top = floor(location.getY() + 1.8F - 0.4F - 0.001D);
+        for (int x = floor(location.getX() - width); x <= floor(location.getX() + width); x++) {
+            for (int z = floor(location.getZ() - width); z <= floor(location.getZ() + width); z++) {
+                for (int y = bottom; y <= top; y++) {
+                    if (ChunkCache.isLegacyWater(cache.getBlock(world, x, y, z))) return true;
+                }
+            }
+        }
+        return false;
+    }
+
     public static boolean isInsideWater(final CustomLocation location) {
         return isInsideWater(location, 0.3D, 1.8D);
     }
 
     public static boolean isInsideWater(final CustomLocation location, final double halfWidth, final double height) {
+        return isInsideWater(location, halfWidth, height, 0.0D);
+    }
+
+    public static boolean isInsideWater(CustomLocation location, double halfWidth, double height, double feetInset) {
         if (location == null || location.getWorld() == null) {
             return false;
         }
@@ -431,7 +481,7 @@ public class CollisionUtils {
         // Player bounding box deflated by 0.001D to match vanilla Minecraft fluid collision
         final double minX = location.getX() - halfWidth + 0.001D;
         final double maxX = location.getX() + halfWidth - 0.001D;
-        final double minY = location.getY() + 0.001D;
+        final double minY = location.getY() + feetInset + 0.001D;
         final double maxY = location.getY() + height - 0.001D;
         final double minZ = location.getZ() - halfWidth + 0.001D;
         final double maxZ = location.getZ() + halfWidth - 0.001D;
@@ -768,6 +818,20 @@ public class CollisionUtils {
         return isWaterSource(location.getWorld(), location.getBlockX(), location.getBlockY(), location.getBlockZ());
     }
 
+    // A source block next to lower water also produces a current. Signs and dry blocks do not.
+    private static int waterDrop(String world, int x, int y, int z) {
+        ChunkCache cache = ChunkCache.get();
+        if (!ChunkCache.isWaterMaterial(cache.getBlock(world, x, y, z))) return 0;
+        int level = cache.getFluidLevel(world, x, y, z);
+        if (level < 0) level = cache.getLegacyBlockData(world, x, y, z);
+        return level > 0 && level < 8 ? level : 0;
+    }
+
+    private static boolean hasSourceCurrent(String world, int x, int y, int z) {
+        return waterDrop(world, x - 1, y, z) != waterDrop(world, x + 1, y, z)
+                || waterDrop(world, x, y, z - 1) != waterDrop(world, x, y, z + 1);
+    }
+
     public static boolean isInsideFlowingWater(final CustomLocation location) {
         return isInsideFlowingWater(location, 0.3D, 1.8D);
     }
@@ -801,7 +865,7 @@ public class CollisionUtils {
             for (int bz = minBZ; bz <= maxBZ; bz++) {
                 for (int by = minBY; by <= maxBY; by++) {
                     FluidInfo info = getFluidInfo(world, bx, by, bz);
-                    if (!info.isWater || info.isSource) {
+                    if (!info.isWater || (info.isSource && !hasSourceCurrent(world.getName(), bx, by, bz))) {
                         continue;
                     }
 
@@ -1141,10 +1205,10 @@ public class CollisionUtils {
             double headMinY = feetY + 1.425D;
             double headMaxY = feetY + 1.950001D;
 
-            int minX = floor(Math.min(playerMinX, sweepMinX) - GROUND_SUPPORT_EDGE_TOLERANCE);
-            int maxX = floor(Math.max(playerMaxX, sweepMaxX) + GROUND_SUPPORT_EDGE_TOLERANCE);
-            int minZ = floor(Math.min(playerMinZ, sweepMinZ) - GROUND_SUPPORT_EDGE_TOLERANCE);
-            int maxZ = floor(Math.max(playerMaxZ, sweepMaxZ) + GROUND_SUPPORT_EDGE_TOLERANCE);
+            int minX = floor(Math.min(playerMinX, sweepMinX) - GROUND_SEARCH_MARGIN);
+            int maxX = floor(Math.max(playerMaxX, sweepMaxX) + GROUND_SEARCH_MARGIN);
+            int minZ = floor(Math.min(playerMinZ, sweepMinZ) - GROUND_SEARCH_MARGIN);
+            int maxZ = floor(Math.max(playerMaxZ, sweepMaxZ) + GROUND_SEARCH_MARGIN);
             /*
              * A fence's top can be below the feet block (for example, its base
              * is Y=64 while its collision top and the player's feet are 65.5).
@@ -1365,10 +1429,10 @@ public class CollisionUtils {
         private boolean overlapsHorizontally(PEMaterials.CollisionBounds box,
                                              double minX, double minZ,
                                              double maxX, double maxZ) {
-            return box.maxX > minX - GROUND_SUPPORT_EDGE_TOLERANCE + 1.0E-7D
-                    && box.minX < maxX + GROUND_SUPPORT_EDGE_TOLERANCE - 1.0E-7D
-                    && box.maxZ > minZ - GROUND_SUPPORT_EDGE_TOLERANCE + 1.0E-7D
-                    && box.minZ < maxZ + GROUND_SUPPORT_EDGE_TOLERANCE - 1.0E-7D;
+            return box.maxX > minX + GROUND_OVERLAP_EPSILON
+                    && box.minX < maxX - GROUND_OVERLAP_EPSILON
+                    && box.maxZ > minZ + GROUND_OVERLAP_EPSILON
+                    && box.minZ < maxZ - GROUND_OVERLAP_EPSILON;
         }
 
         public boolean hasBlockAbove() {

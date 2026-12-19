@@ -84,7 +84,8 @@ public class MotionD extends Check {
     private void handleEngineFlag(MovementEngineClient.Flag flag) {
         if (!"IMPOSSIBLE_VERTICAL_MOTION".equals(flag.getRuleId())) return;
         JsonObject values = flag.getValues();
-        failFromMovementEngine("MotionD", "Impossible Vertical Motion",
+        profile.getCheckHolder().getMovementCheck().failFromMovementEngine(
+                flag.getTargetCheckId(), "Impossible Vertical Motion",
                 "deltaY " + MovementEngineUtil.value(values, "deltaY")
                         + "\nlastDeltaY " + MovementEngineUtil.value(values, "lastDeltaY")
                         + "\nunderBlock " + MovementEngineUtil.value(values, "underBlock"));

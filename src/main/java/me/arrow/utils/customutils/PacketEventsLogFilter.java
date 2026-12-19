@@ -2,13 +2,15 @@ package me.arrow.utils.customutils;
 
 import com.github.retrooper.packetevents.settings.PacketEventsSettings;
 import org.apache.logging.log4j.Level;
-import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Marker;
 import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.Logger;
 import org.apache.logging.log4j.core.LoggerContext;
-import org.apache.logging.log4j.core.config.LoggerConfig;
+import org.apache.logging.log4j.core.config.Configuration;
 import org.apache.logging.log4j.core.filter.AbstractFilter;
+import org.apache.logging.log4j.message.Message;
+import org.bukkit.Bukkit;
 
-import java.util.logging.Logger;
 import java.util.regex.Pattern;
 
 public final class PacketEventsLogFilter {
@@ -16,54 +18,77 @@ public final class PacketEventsLogFilter {
 
     private PacketEventsLogFilter() {}
 
-    public static void install(PacketEventsSettings settings) {
+    public static synchronized void install(PacketEventsSettings settings) {
         if (cleanup != null) return;
+        boolean debug = settings.isDebugEnabled();
+        boolean fullTrace = settings.isFullStackTraceEnabled();
+        // Debug mode also logs every status handshake and handler relocation.
+        settings.debug(false).fullStackTrace(false);
+        cleanup = () -> settings.debug(debug).fullStackTrace(fullTrace);
         try {
-            Runnable remove = RelocationFilter.attach();
-            boolean debug = settings.isDebugEnabled();
-            boolean fullTrace = settings.isFullStackTraceEnabled();
+            ClassLoader serverLoader = Bukkit.getServer().getClass().getClassLoader();
+            LoggerContext context = LoggerContext.getContext(serverLoader, false, null);
+            Configuration config = context.getConfiguration();
+            NoiseFilter filter = new NoiseFilter();
+            filter.start();
+            config.addFilter(filter);
+            context.updateLoggers();
             cleanup = () -> {
+                config.removeFilter(filter);
+                context.updateLoggers();
+                filter.stop();
                 settings.debug(debug).fullStackTrace(fullTrace);
-                remove.run();
             };
-            settings.debug(true).fullStackTrace(false);
         } catch (LinkageError | RuntimeException error) {
-            Logger.getLogger("ArrowV2").warning("Could not filter PacketEvents diagnostics. Keeping existing settings. " + error);
+            java.util.logging.Logger.getLogger("ArrowV2").warning(
+                    "Could not install PacketEvents console filter: " + error);
         }
     }
 
-    public static void uninstall() {
+    public static synchronized void uninstall() {
         if (cleanup == null) return;
         cleanup.run();
         cleanup = null;
     }
 
-    // Paper routes PacketEvents console components through the root logger.
-    private static final class RelocationFilter extends AbstractFilter {
+    private static final class NoiseFilter extends AbstractFilter {
         private static final Pattern COLORS = Pattern.compile("\\u001B\\[[0-9;]*m|§[0-9a-fA-Fk-oK-OrR]");
 
-        static Runnable attach() {
-            LoggerContext context = (LoggerContext) LogManager.getContext(false);
-            LoggerConfig root = context.getConfiguration().getRootLogger();
-            RelocationFilter filter = new RelocationFilter();
-            filter.start();
-            root.addFilter(filter);
-            return () -> {
-                root.removeFilter(filter);
-                filter.stop();
-            };
+        private Result match(String logger, String text) {
+            if (text == null || (!"packetevents".equalsIgnoreCase(logger) && !text.contains("[packetevents]"))) {
+                return Result.NEUTRAL;
+            }
+            String line = COLORS.matcher(text).replaceAll("").trim();
+            if (line.startsWith("[packetevents]")) line = line.substring("[packetevents]".length()).trim();
+            if (line.startsWith("Disconnected null ")
+                    || (line.startsWith("Processed handshake for ") && line.contains(": STATUS / "))
+                    || (line.startsWith("Transitioned null's ") && line.endsWith(" into STATUS state!"))
+                    || ((line.startsWith("Relocating ") || line.startsWith("Relocated "))
+                        && line.contains(" handlers, pipeline: ["))) {
+                return Result.DENY;
+            }
+            return Result.NEUTRAL;
         }
 
         @Override
         public Result filter(LogEvent event) {
-            if (event.getLevel() != Level.INFO || event.getThrown() != null || event.getMessage() == null) {
-                return Result.NEUTRAL;
-            }
-            String text = event.getMessage().getFormattedMessage();
-            if (text == null || !text.contains(" handlers, pipeline: [")) return Result.NEUTRAL;
-            text = COLORS.matcher(text).replaceAll("");
-            return text.startsWith("[packetevents] Relocating ") || text.startsWith("[packetevents] Relocated ")
-                    ? Result.DENY : Result.NEUTRAL;
+            if (event.getThrown() != null || event.getMessage() == null) return Result.NEUTRAL;
+            return match(event.getLoggerName(), event.getMessage().getFormattedMessage());
+        }
+
+        @Override
+        public Result filter(Logger logger, Level level, Marker marker, Message message, Throwable error) {
+            return error == null && message != null ? match(logger.getName(), message.getFormattedMessage()) : Result.NEUTRAL;
+        }
+
+        @Override
+        public Result filter(Logger logger, Level level, Marker marker, Object message, Throwable error) {
+            return error == null && message != null ? match(logger.getName(), message.toString()) : Result.NEUTRAL;
+        }
+
+        @Override
+        public Result filter(Logger logger, Level level, Marker marker, String message, Object... parameters) {
+            return match(logger.getName(), message);
         }
     }
 }

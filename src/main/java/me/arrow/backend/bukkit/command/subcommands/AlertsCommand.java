@@ -60,11 +60,7 @@ public class AlertsCommand extends SubCommand {
 
         boolean enabled = !profile.isAlerts();
         profile.setAlerts(enabled);
-        if (enabled) {
-            this.plugin.getAlertManager().addPlayerToAlerts(player.getUniqueId());
-        } else {
-            this.plugin.getAlertManager().removePlayerFromAlerts(player.getUniqueId());
-        }
+        this.plugin.getAlertManager().refresh(profile);
         this.plugin.getProfileManager().saveProfile(profile);
         sender.sendMessage(translate(MsgType.PREFIX.getMessage()
                 + (enabled ? "&aYou have enabled the Alerts" : "&cYou have disabled the Alerts")));

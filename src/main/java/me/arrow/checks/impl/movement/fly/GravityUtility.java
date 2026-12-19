@@ -179,6 +179,10 @@ public class GravityUtility {
 
     public static PredictionResult selectGravityPrediction(Profile profile, MovementData data, ActionData actionData, double normalPrediction, boolean allowJump, double expectedJumpMotion, int transTicks) {
         double actual = data.getDeltaY();
+        if (data.getLiquidData().active()) {
+            double predicted = data.getLiquidData().prediction;
+            return new PredictionResult(predicted, data.getLiquidData().type, Math.abs(actual - predicted));
+        }
         PredictionResult best = new PredictionResult(normalPrediction, "normal", Math.abs(actual - normalPrediction));
         double placedLanding = getPlacedBlockLandingPrediction(profile, data, actionData, normalPrediction, transTicks);
 
@@ -472,12 +476,21 @@ public class GravityUtility {
             return true;
         }
 
-        // Liquids & Web
-        if (data.isNearWater() || data.isNearLava() || data.isInsideWater() || data.isInsideLiquid()
-                || data.isOnTopOfWater() || data.isBottomOfWater()
-                || data.getSinceInsideWaterTicks() < 5 || data.getSinceNearWaterTicks() < 5) {
-            ChatUtils.debugExempt("liquid", checkName);
+        if (data.getSinceBubbleTicks() < 5) {
+            ChatUtils.debugExempt("bubbleColumn", checkName);
             return true;
+        }
+        if (data.getLiquidData().active()) {
+            if (!data.isPacketMoving()) {
+                ChatUtils.debugExempt("missingLiquidSample", checkName);
+                return true;
+            }
+            if (data.getDeltaY() <= 0 && data.getNearbyBlocksResult() != null
+                    && (data.getNearbyBlocksResult().hasExactGroundSupport()
+                    || data.getNearbyBlocksResult().hasLandingGroundSupport())) {
+                ChatUtils.debugExempt("liquidFloor", checkName);
+                return true;
+            }
         }
         if (data.isNearWebs() || isGhostLiquidWeb(profile, 10, transTicks)) {
             ChatUtils.debugExempt("ghostLiquidWeb", checkName);

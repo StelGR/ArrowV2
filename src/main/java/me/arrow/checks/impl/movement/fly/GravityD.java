@@ -59,6 +59,15 @@ public class GravityD extends Check {
                 resetGravityD("movementAttributeChange");
                 return;
             }
+            if (data.getLiquidData().active()) {
+                // A dry fall trajectory cannot be continued through fluid drag.
+                lastSampleTick = data.getTick();
+                lastObservedDY = data.getDeltaY();
+                lastExactGroundSupport = hasExactGroundSupport(data);
+                resetTracking();
+                queueMode("liquid");
+                return;
+            }
             processGravity(data, transTicks);
         } finally {
             Profiler.stop("Gravity D (Total)", profiler);

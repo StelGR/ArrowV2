@@ -275,6 +275,21 @@ public class ChunkCache {
         return ord < WATER_MATERIALS.length && WATER_MATERIALS[ord];
     }
 
+    // ViaBackwards maps bubble columns to water and kelp/seagrass to dry plants.
+    public static boolean isLegacyWater(Material material) {
+        if (material == null) return false;
+        String name = material.name();
+        return name.equals("WATER") || name.equals("STATIONARY_WATER") || name.equals("BUBBLE_COLUMN")
+                || name.equals("LEGACY_WATER") || name.equals("LEGACY_STATIONARY_WATER");
+    }
+
+    public static boolean isLavaMaterial(Material material) {
+        if (material == null) return false;
+        String name = material.name();
+        return name.equals("LAVA") || name.equals("STATIONARY_LAVA")
+                || name.equals("LEGACY_LAVA") || name.equals("LEGACY_STATIONARY_LAVA");
+    }
+
     private static final boolean[] WATER_MATERIALS;
     static {
         Material[] values = Material.values();
@@ -701,7 +716,7 @@ public class ChunkCache {
                                               WrappedBlockState state, int combinedBlockId) {
         Material material = resolvePacketMaterial(state, combinedBlockId);
         chunk.setState(x, y, z, material, state.getGlobalId(), shouldStoreCollisionState(state));
-        if (!LEGACY_BLOCK_DATA_SUPPORTED && isWaterMaterial(material)) {
+        if (!LEGACY_BLOCK_DATA_SUPPORTED && (isWaterMaterial(material) || isLavaMaterial(material))) {
             chunk.setFluidLevel(x, y, z, getFluidLevel(state));
         }
         chunk.setWaterlogged(x, y, z, isWaterMaterial(material) || PEMaterials.isWaterlogged(state));
@@ -1280,7 +1295,7 @@ public class ChunkCache {
                                         state.getGlobalId(),
                                         storeState
                                 );
-                                if (!LEGACY_BLOCK_DATA_SUPPORTED && isWaterMaterial(material)) {
+                                if (!LEGACY_BLOCK_DATA_SUPPORTED && (isWaterMaterial(material) || isLavaMaterial(material))) {
                                     cached.setFluidLevel(localX, worldY, localZ, getFluidLevel(state));
                                 }
 

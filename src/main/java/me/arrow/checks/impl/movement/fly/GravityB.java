@@ -33,7 +33,7 @@ public class GravityB extends Check {
         long profiler = Profiler.start();
         try {
             MovementData movementData = profile.getMovementData();
-            if (profile.isBedrockPlayer() || isExempt(movementData)) {
+            if (isExempt(movementData)) {
                 return;
             }
 
@@ -42,7 +42,7 @@ public class GravityB extends Check {
             if (isLegacyTowerExempt(movementData, deltaY)) return;
 
             boolean clientGround = movementData.isOnGround();
-            if (clientGround || (profile.getVelocityData().isTakingVelocity()
+            if ((clientGround && !movementData.getLiquidData().active()) || (profile.getVelocityData().isTakingVelocity()
                     && profile.getVelocityData().getVelocityTicks() <= 6)) {
                 return;
             }

@@ -8,6 +8,7 @@ import me.arrow.checks.types.Check;
 import me.arrow.enums.MsgType;
 import me.arrow.managers.profile.Profile;
 import me.arrow.managers.profiler.Profiler;
+import me.arrow.movement.engine.MovementEngineClient;
 import me.arrow.movement.engine.MovementEngineUtil;
 import me.arrow.playerdata.data.impl.MovementData;
 import me.arrow.utils.custom.materials.MaterialType;
@@ -93,7 +94,7 @@ public class MotionB extends Check {
         lastEngineLocationY = MovementEngineUtil.number(metrics, "lastLocationY");
     }
 
-    private void handleEngineFlag(me.arrow.movement.engine.MovementEngineClient.Flag flag) {
+    private void handleEngineFlag(MovementEngineClient.Flag flag) {
         com.google.gson.JsonObject values = flag.getValues();
         String title;
         switch (flag.getRuleId()) {

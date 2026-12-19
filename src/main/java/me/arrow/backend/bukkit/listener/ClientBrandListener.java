@@ -9,9 +9,7 @@ import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPl
 import me.arrow.Arrow;
 import me.arrow.managers.profile.Profile;
 import me.arrow.playerdata.data.Data;
-import me.arrow.backend.bukkit.PlatformBackend;
 import me.arrow.enums.MsgType;
-import me.arrow.enums.Permissions;
 import me.arrow.managers.logs.PlayerLog;
 import me.arrow.utils.ChatUtils;
 import me.arrow.utils.TaskUtils;
@@ -372,21 +370,7 @@ public class ClientBrandListener implements Data {
                     ChatColor.stripColor("&cInvalid Version: " + reason)
             ));
 
-            for (Player staff : PlatformBackend.get().getServer().getOnlinePlayers()) {
-                if (staff == null) continue;
-
-                final Profile staffProfile = Arrow.getInstance().getProfileManager().getProfile(staff);
-
-                if (staffProfile == null || !staffProfile.isAlerts()) {
-                    continue;
-                }
-
-                if (!staff.hasPermission(Permissions.ALERTS.getPermission())) {
-                    continue;
-                }
-
-                staff.sendMessage(OtherUtility.translate(MsgType.PREFIX.getMessage() + player.getDisplayName() + MsgType.MAIN_THEME_COLOR.getMessage() + " was kicked due to invalid version."));
-            }
+            Arrow.getInstance().getAlertManager().broadcast(OtherUtility.translate(MsgType.PREFIX.getMessage() + player.getDisplayName() + MsgType.MAIN_THEME_COLOR.getMessage() + " was kicked due to invalid version."));
         } catch (Throwable e) {
             me.arrow.managers.errors.ErrorMonitor.report("ClientBrandListener", "handle-invalid-version",
                     e, "player=" + player.getName());

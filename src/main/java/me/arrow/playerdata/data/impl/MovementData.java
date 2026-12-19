@@ -13,7 +13,6 @@ import lombok.Getter;
 import lombok.Setter;
 import me.arrow.Arrow;
 import me.arrow.checks.impl.movement.prediction.MovementPredictionUtil;
-import me.arrow.checks.impl.movement.speed.SpeedMath.MovementMath;
 import me.arrow.checks.impl.movement.speed.SpeedMath.SpeedUtilities;
 import me.arrow.core.movement.MovementFrame;
 import me.arrow.core.movement.MovementState;
@@ -31,7 +30,6 @@ import me.arrow.utils.custom.*;
 import me.arrow.utils.custom.materials.MaterialType;
 import me.arrow.utils.custom.materials.PEMaterials;
 import me.arrow.utils.customutils.OtherUtility;
-import me.arrow.utils.minecraft.MathHelper;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
@@ -76,8 +74,9 @@ public class MovementData implements Data {
     @Getter
     double waterMomentumBonus;
 
-    private double lastWaterPrediction;
-    private boolean wasActuallyInWater;
+    private boolean deepWater;
+    private double lavaDepth;
+    private final LiquidData liquidData = new LiquidData();
 
     @Getter
     CustomLocation location, lastLocation, lastLastLocation, lastSetBackLocation;
@@ -639,11 +638,13 @@ public class MovementData implements Data {
 
             List<Material> blockTypes = nearbyBlocksResult.getBlockTypes();
 
-            nearWater = containsMaterial(blockTypes, WATER) || nearbyBlocksResult.isNearWaterLogged();
+            boolean modernWater = usesModernWater();
+            nearWater = modernWater ? containsMaterial(blockTypes, WATER) || nearbyBlocksResult.isNearWaterLogged()
+                    : blockTypes.stream().anyMatch(ChunkCache::isLegacyWater);
             nearLava = containsMaterial(blockTypes, LAVA);
             nearClimbable = containsMaterial(blockTypes, CLIMBABLE) || containsMaterial(blockTypes, SCAFFOLDING);
             nearWebs = containsMaterial(blockTypes, WEB);
-            nearBubble = containsMaterial(blockTypes, BUBBLE);
+            nearBubble = modernWater && containsMaterial(blockTypes, BUBBLE);
             nearBuggyBlock = containsMaterial(blockTypes, BUGGY_BLOCK);
             nearBed = containsMaterial(blockTypes, BED);
             nearShelfMushroom = containsMaterial(blockTypes, SHELF_MUSHROOM);
@@ -657,12 +658,22 @@ public class MovementData implements Data {
                     || containsMaterial(nearbyBlocksResultHigh.getBlockTypes(), PANE);
             nearSlime = containsMaterial(blockTypes, SLIME);
 
-            isOnTopOfWater = CollisionUtils.isStandingOnWater(this.location, nearbyBlocksResult, WATER);
-
             PlayerBoxSize boxSize = getPlayerBoxSize(profile.getPlayer());
-            isInsideWater = CollisionUtils.isInsideWater(this.location, boxSize.width * 0.5D, boxSize.height);
-            isInsideFlowingWater = isInsideWater && CollisionUtils.isInsideFlowingWater(this.location, boxSize.width * 0.5D, boxSize.height);
+            if (modernWater) {
+                isOnTopOfWater = CollisionUtils.isStandingOnWater(location, nearbyBlocksResult, WATER);
+                isInsideWater = CollisionUtils.isInsideWater(location, boxSize.width * 0.5D, boxSize.height);
+                deepWater = isInsideWater && onGround && CollisionUtils.isInsideWater(
+                        location, boxSize.width * 0.5D, boxSize.height, 0.4D);
+            } else {
+                isOnTopOfWater = nearWater && CollisionUtils.isStandingOnWater(
+                        location, nearbyBlocksResult, ChunkCache::isLegacyWater, false);
+                isInsideWater = CollisionUtils.isInsideLegacyWater(location);
+                deepWater = isInsideWater;
+            }
+            isInsideFlowingWater = isInsideWater && CollisionUtils.isInsideFlowingWater(
+                    location, boxSize.width * 0.5D, boxSize.height);
 
+            lavaDepth = nearLava ? CollisionUtils.lavaDepth(location, boxSize.width * 0.5D, boxSize.height, !modernWater) : 0.0D;
             isBottomOfWater = isInsideWater && isServerGround();
             //nearWall = CollisionUtils.isNearWall(getLocation());
 
@@ -675,7 +686,7 @@ public class MovementData implements Data {
             Material mLoc1 = CollisionUtils.getMaterial(loc1);
             Material mLoc2 = CollisionUtils.getMaterial(loc2);
 
-            insideLiquid = (mLoc3 != null && isMaterialEqual(mLoc3.name(), LIQUID))
+            insideLiquid = !modernWater ? isInsideWater || lavaDepth > 0 : (mLoc3 != null && isMaterialEqual(mLoc3.name(), LIQUID))
                     || (mLoc1 != null && isMaterialEqual(mLoc1.name(), LIQUID))
                     || CollisionUtils.isWaterLogged(loc3)
                     || CollisionUtils.isWaterLogged(loc1);
@@ -1405,312 +1416,79 @@ public class MovementData implements Data {
         return false;
     }
 
-    public void updateWaterPrediction(Profile profile) {
-        /*
-         * Only isInsideWater represents actual water movement.
-         *
-         * Do NOT use isOnTopOfWater here. A player can stand on a block
-         * above water and still have isOnTopOfWater() = true.
-         */
-        boolean currentlyWater = isInsideWater();
+    private boolean usesModernWater() {
+        return (profile.getVersion() != null && profile.getVersion().isNewerThan(ClientVersion.V_1_12_2)) || profile.isBedrockPlayer();
+    }
 
-        /*
-         * ---------------------------------------------------------
-         * CURRENTLY IN WATER
-         * ---------------------------------------------------------
-         */
-        if (currentlyWater) {
-
-            boolean modernMovement =
-                    profile.getVersion().isNewerThan(ClientVersion.V_1_12_2);
-
-            boolean sprinting =
-                    profile.getActionData().isSprinting();
-
-            float baseWaterFriction = getWaterFriction(
-                    profile,
-                    sprinting,
-                    modernMovement
-            );
-
-            float[] possibleFrictions;
-            if (!wasInWater) {
-                if (isLastOnGround()) {
-                    possibleFrictions = new float[]{lastFrictionFactor * 0.91F, 0.91F, baseWaterFriction};
-                } else {
-                    possibleFrictions = new float[]{0.91F, baseWaterFriction};
-                }
-            } else if (isNearWaterSurface() || !wasWasInWater) {
-                if (isLastOnGround()) {
-                    possibleFrictions = new float[]{baseWaterFriction, 0.91F, lastFrictionFactor * 0.91F};
-                } else {
-                    possibleFrictions = new float[]{baseWaterFriction, 0.91F};
-                }
-            } else {
-                if (isLastOnGround()) {
-                    possibleFrictions = new float[]{baseWaterFriction, lastFrictionFactor * 0.91F};
-                } else {
-                    possibleFrictions = new float[]{baseWaterFriction};
-                }
-            }
-
-            double movementSpeed =
-                    ReflectionUtils.getPlayerMovementSpeedWithoutSprint(
-                            profile.getPlayer()
-                    );
-
-            if (!Double.isFinite(movementSpeed) || movementSpeed <= 0.0D) {
-                movementSpeed = 0.1D;
-            }
-
-            if (sprinting) {
-                movementSpeed *= 1.3D;
-            }
-
-            float acceleration = 0.02F;
-
-            float depthStrider = Math.min(
-                    3.0F,
-                    (float) SpeedUtilities.getDepthStriderLevel(profile)
-            );
-
-            if (!isLastOnGround()) {
-                depthStrider *= 0.5F;
-            }
-
-            if (depthStrider > 0.0F) {
-                acceleration +=
-                        ((float) movementSpeed - acceleration)
-                                * depthStrider / 3.0F;
-            }
-
-            double bestDiff = Double.MAX_VALUE;
-            double bestExpectedXZ = 0.0D;
-            double maxCandidateXZ = 0.0D;
-
-            float yaw = profile.getRotationData().getYaw();
-
-            for (float carryFriction : possibleFrictions) {
-                double carryX = lastDeltaX * carryFriction;
-                double carryZ = lastDeltaZ * carryFriction;
-
-                for (float[] keys : MovementMath.WATER_KEY_COMBOS) {
-                    for (boolean sneaking : MovementMath.WATER_BOOLS) {
-                        for (boolean blocking : MovementMath.WATER_BOOLS) {
-
-                            float strafe = keys[0];
-                            float forward = keys[1];
-
-                            if (sneaking) {
-                                strafe *= 0.3F;
-                                forward *= 0.3F;
-                            }
-
-                            if (blocking) {
-                                strafe *= 0.2F;
-                                forward *= 0.2F;
-                            }
-
-                            strafe *= 0.98F;
-                            forward *= 0.98F;
-
-                            float force = strafe * strafe + forward * forward;
-
-                            double inputX = 0.0D;
-                            double inputZ = 0.0D;
-
-                            if (force >= 1.0E-4F) {
-                                force = MathHelper.sqrt_float(force);
-
-                                if (force < 1.0F) {
-                                    force = 1.0F;
-                                }
-
-                                force = acceleration / force;
-
-                                strafe *= force;
-                                forward *= force;
-
-                                float yawRad =
-                                        yaw * (float) Math.PI / 180.0F;
-
-                                float sin = MathHelper.sin(yawRad);
-                                float cos = MathHelper.cos(yawRad);
-
-                                inputX = strafe * cos - forward * sin;
-                                inputZ = forward * cos + strafe * sin;
-                            }
-
-                            double predictedX = carryX + inputX;
-                            double predictedZ = carryZ + inputZ;
-                            double candidateXZ = Math.hypot(predictedX, predictedZ);
-
-                            if (candidateXZ > maxCandidateXZ) {
-                                maxCandidateXZ = candidateXZ;
-                            }
-
-                            double diffX = deltaX - predictedX;
-                            double diffZ = deltaZ - predictedZ;
-
-                            double diff = Math.hypot(diffX, diffZ);
-
-                            if (diff < bestDiff) {
-                                bestDiff = diff;
-                                bestExpectedXZ = candidateXZ;
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (deltaXZ <= maxCandidateXZ + 0.005D) {
-                expectedWaterDeltaXZ = Math.max(bestExpectedXZ, Math.min(deltaXZ, maxCandidateXZ));
-            } else {
-                expectedWaterDeltaXZ = bestExpectedXZ;
-            }
-
-            /*
-             * Save the last REAL water prediction.
-             *
-             * This is what we will carry out of the water.
-             */
-            lastWaterPrediction = bestExpectedXZ;
-
-            /*
-             * We are currently water-predicted.
-             */
-            waterPredictionActive = true;
-            wasActuallyInWater = true;
-
-            /*
-             * No separate post-water momentum while inside water.
-             */
-            waterMomentumBonus = 0.0D;
-
-            return;
+    private float waterEfficiency(ClientVersion version) {
+        if (version == null || version.isOlderThan(ClientVersion.V_1_8)) return 0.0F;
+        if (version.isNewerThanOrEquals(ClientVersion.V_1_21)) {
+            double value = ReflectionUtils.getAttributeValue(profile.getPlayer(), "WATER_MOVEMENT_EFFICIENCY", -1.0D);
+            if (Double.isFinite(value) && value >= 0.0D) return (float) Math.min(value, 1.0D);
         }
+        return Math.min(3, SpeedUtilities.getDepthStriderLevel(profile)) / 3.0F;
+    }
 
-        /*
-         * ---------------------------------------------------------
-         * LEFT WATER
-         * ---------------------------------------------------------
-         *
-         * First tick after leaving:
-         * take the last actual water prediction and put it on top
-         * of the normal Speed A limit.
-         */
-        if (wasActuallyInWater) {
-            waterMomentumBonus = lastWaterPrediction;
-            wasActuallyInWater = false;
-        }
+    public double getHorizontalRounding() {
+        return profile.isBedrockPlayer() && location != null
+                ? LiquidData.horizontalRounding(location.getX(), location.getZ()) : 0.0D;
+    }
 
-        /*
-         * No water momentum left.
-         */
-        if (waterMomentumBonus <= 0.00025D) {
-            resetWaterPrediction();
-            return;
-        }
-
-        /*
-         * expectedWaterDeltaXZ now represents ONLY the retained
-         * water momentum.
-         */
-        expectedWaterDeltaXZ = waterMomentumBonus;
-        waterPredictionActive = true;
-
-        /*
-         * Decay the retained momentum for the NEXT tick.
-         *
-         * Ground = block friction * normal entity friction
-         * Air    = 0.91
-         */
-        float decayFriction;
-
-        if (isLastOnGround()) {
-            decayFriction = lastFrictionFactor * 0.91F;
+    public void updateLiquidPrediction(Profile profile) {
+        ClientVersion version = profile.getVersion();
+        boolean modern = usesModernWater();
+        boolean wet = isInsideWater;
+        boolean supported = nearbyBlocksResult != null && (nearbyBlocksResult.hasExactGroundSupport()
+                || nearbyBlocksResult.hasLandingGroundSupport());
+        if (profile.getTeleportData().isTeleporting()) {
+            liquidData.reset();
+            waterPredictionActive = false;
         } else {
-            decayFriction = 0.91F;
+            waterPredictionActive = liquidData.applies(wet);
         }
 
-        waterMomentumBonus *= decayFriction;
-
-        if (waterMomentumBonus <= 0.00025D) {
-            waterMomentumBonus = 0.0D;
-        }
-    }
-
-    private float getWaterFriction(
-            Profile profile,
-            boolean sprinting,
-            boolean modernMovement
-    ) {
-        float friction = modernMovement
-                && ReflectionUtils.isSwimming(profile.getPlayer())
-                && sprinting
-                ? 0.9F
-                : 0.8F;
-
-        float depthStrider = Math.min(
-                3.0F,
-                (float) SpeedUtilities.getDepthStriderLevel(profile)
-        );
-
-        if (!isLastOnGround()) {
-            depthStrider *= 0.5F;
+        boolean sprint = profile.getActionData().isSprinting();
+        float speed = 0.0F;
+        float efficiency = 0.0F;
+        boolean jump = false;
+        boolean external = false;
+        if (waterPredictionActive) {
+            double base = ReflectionUtils.getPlayerMovementSpeedWithoutSprint(profile.getPlayer());
+            speed = (float) ((Double.isFinite(base) && base > 0.0D ? base : 0.1D) * (sprint ? 1.3D : 1.0D));
+            if (liquidData.inWater()) efficiency = waterEfficiency(version);
+            jump = sprint && lastOnGround && !onGround && deltaY > 0.0D
+                    && (Math.abs(deltaY - MoveUtils.getJumpMotion(profile)) < (profile.isBedrockPlayer() ? 0.025D : 1E-4D) || underblock || lastUnderblock);
+            external = profile.getVelocityData().getExplosionVelocityTicks() <= 2 || nearPiston || isRiptiding;
         }
 
-        if (depthStrider > 0.0F) {
-            friction +=
-                    (0.54600006F - friction)
-                            * depthStrider / 3.0F;
+        // Record even dry moves so the first entry inherits the previous move's actual drag.
+        double threshold = version != null && version.isNewerThanOrEquals(ClientVersion.V_1_18_2) ? 0.0002D : 0.03D;
+        double previousXZ = waterPredictionActive
+                ? Math.hypot(getPostElytraAdjustedLastDeltaX(), getPostElytraAdjustedLastDeltaZ()) : lastDeltaXZ;
+        liquidData.advance(previousXZ, lastFrictionFactor, lastOnGround, modern, sprint, speed,
+                efficiency, dolphinGraceTicks > 0, jump, external, threshold, waterPredictionActive);
+        if (waterPredictionActive) {
+            VelocityData velocity = profile.getVelocityData();
+            Vector hit = velocity.getVelocity();
+            double confirmedSpeed = velocity.getEntityVelocityTicks() <= 2 && hit != null
+                    ? Math.hypot(hit.getX(), hit.getZ()) : 0.0D;
+            // processBlocks checks the previous box before processPlayerData publishes this packet's box.
+            int pushers = collidingEntityCount;
+            if (supportsEntityCollisionCheck()) {
+                pushers = Math.max(pushers, CollisionProcessor.getCollidingEntityCount(
+                        profile.getPlayer(), profile.getBoundingBox()));
+            }
+            liquidData.applyImpulses(confirmedSpeed, pushers);
         }
-
-        /*
-         * Dolphin's Grace changes horizontal water drag.
-         * The amplifier itself doesn't need to be multiplied.
-         */
-        if (modernMovement && dolphinGraceTicks > 0) {
-            friction = 0.96F;
+        expectedWaterDeltaXZ = liquidData.limit;
+        waterMomentumBonus = liquidData.carry;
+        LiquidData.Medium medium = LiquidData.Medium.AIR;
+        if (wet) medium = LiquidData.Medium.WATER;
+        else if (lavaDepth > 0) {
+            boolean shallowLava = lavaDepth <= 0.4D && version != null && version.isNewerThanOrEquals(ClientVersion.V_1_16);
+            medium = shallowLava ? LiquidData.Medium.SHALLOW_LAVA : LiquidData.Medium.LAVA;
         }
-
-        return friction;
-    }
-
-    public boolean isNearWaterSurface() {
-        if (this.location == null || this.location.getWorld() == null) {
-            return false;
-        }
-        World world = this.location.getWorld();
-        String worldName = world.getName();
-
-        int bx = MathHelper.floor_double(this.location.getX());
-        int by = MathHelper.floor_double(this.location.getY());
-        int bz = MathHelper.floor_double(this.location.getZ());
-
-        ChunkCache cache = ChunkCache.get();
-
-        // 1. If feet block water height is less than 0.95D, we are directly in a surface block or flowing water
-        if (CollisionUtils.getWaterHeight(world, bx, by, bz) < 0.95D) {
-            return true;
-        }
-
-        // 2. Check 1 block above feet
-        Material mat1 = cache.getBlock(worldName, bx, by + 1, bz);
-        if (mat1 == null || mat1 == Material.AIR || (!ChunkCache.isWaterMaterial(mat1) && !cache.isWaterLogged(worldName, bx, by + 1, bz))) {
-            return true;
-        }
-
-        // 3. Check 2 blocks above feet (head level at surface)
-        Material mat2 = cache.getBlock(worldName, bx, by + 2, bz);
-        return mat2 == null || mat2 == Material.AIR || (!ChunkCache.isWaterMaterial(mat2) && !cache.isWaterLogged(worldName, bx, by + 2, bz));
-    }
-
-    public void resetWaterPrediction() {
-        expectedWaterDeltaXZ = 0.0D;
-        waterMomentumBonus = 0.0D;
-        lastWaterPrediction = 0.0D;
-        waterPredictionActive = false;
-        wasActuallyInWater = false;
+        liquidData.updateVertical(profile, this, medium, supported, wet ? !deepWater : lavaDepth <= 0.4D,
+                isInsideFlowingWater, threshold);
     }
 }

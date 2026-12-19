@@ -128,7 +128,9 @@ public class CloudData {
             addGlobal(fields, "groundLimit", SpeedUtilities.computeGroundLimit(profile, MoveUtils.GROUND_BASE_SPEED));
             addGlobal(fields, "forwardStrafe", forwardStrafe);
             addGlobal(fields, "inputDirectionSector", inputDirectionSector);
-            addGlobal(fields, "bedrockPlayer", profile.isBedrockPlayer());
+            boolean bedrock = profile.isBedrockPlayer();
+            addGlobal(fields, "bedrockPlayer", bedrock);
+            if (bedrock) addGlobal(fields, "horizontalRounding", movementData.getHorizontalRounding());
             addGlobal(fields, "clientProtocol", profile.getVersion() == null ? Integer.MAX_VALUE : profile.getVersion().getProtocolVersion());
             addGlobal(fields, "sinceCollideTicks", movementData.getSinceCollideTicks());
             addGlobal(fields, "clientTickTrans", clientTickTrans);
@@ -137,6 +139,10 @@ public class CloudData {
             addGlobal(fields, "underBoat", movementData.isUnderBoat());
             addGlobal(fields, "lastUnderBoat", movementData.isLastUnderBoat());
             addGlobal(fields, "waterPredictionActive", movementData.isWaterPredictionActive());
+            if (movementData.isWaterPredictionActive()) {
+                addGlobal(fields, "absoluteWaterLimit", true);
+                addGlobal(fields, "waterImpulsesIncluded", true);
+            }
             addGlobal(fields, "insideWater", movementData.isInsideWater());
             addGlobal(fields, "expectedWaterDeltaXZ", movementData.getExpectedWaterDeltaXZ());
             addGlobal(fields, "waterMomentumBonus", movementData.getWaterMomentumBonus());
@@ -459,6 +465,10 @@ public class CloudData {
                     && deltaY == -0.07840000152587834D && !onGround
                     && movementData.getSincePredictDownwardsTicksWithoutMaterial() < 8;
 
+            if (movementData.getLiquidData().active()) {
+                addGlobal(fields, "liquidGravityTolerance", movementData.getLiquidData().tolerance);
+                normalPrediction = movementData.getLiquidData().passive;
+            }
             addGlobal(fields, "gravityAReset", reset);
 
             addGlobal(fields, "gravityAPrediction", prediction);
@@ -478,8 +488,7 @@ public class CloudData {
             boolean clientGround = movementData.isOnGround();
             boolean velocityDecay = velocityData.isTakingVelocity()
                     && velocityData.getVelocityTicks() <= 6;
-            boolean exempt = profile.isBedrockPlayer()
-                    || GravityUtility.isCommonGravityExempt(profile, movementData, "GravityB");
+            boolean exempt = GravityUtility.isCommonGravityExempt(profile, movementData, "GravityB");
             boolean legacyTower = GravityUtility.isLegacyTower(profile, movementData, deltaY);
             double normalPrediction = (lastDeltaY - 0.08D) * 0.9800000190734863D;
             GravityUtility.PredictionResult predictionResult = GravityUtility.selectGravityPrediction(
@@ -487,12 +496,13 @@ public class CloudData {
             boolean decayExempt = movementData.getSincePredictUpwardsTicks() < 10
                     || movementData.getSincePredictDownwardsTicks() < 10;
             String mode = exempt ? "reset" : legacyTower ? "keep"
-                    : clientGround || velocityDecay ? "decaySmall" : decayExempt ? "decayExempt" : "evaluate";
+                    : velocityDecay || (clientGround && !movementData.getLiquidData().active()) ? "decaySmall" : decayExempt ? "decayExempt" : "evaluate";
 
             addGlobal(fields, "gravityBMode", mode);
 
             addGlobal(fields, "gravityBPrediction", predictionResult.prediction);
-            addGlobal(fields, "gravityBNormalPrediction", normalPrediction);
+            addGlobal(fields, "gravityBNormalPrediction", movementData.getLiquidData().active()
+                    ? movementData.getLiquidData().passive : normalPrediction);
             addGlobal(fields, "gravityBPredictionType", predictionResult.type);
             addGlobal(fields, "jumpStartExempt", Math.abs(deltaY - MoveUtils.getJumpMotion(profile)) <= 1.0E-9D);
 
@@ -513,11 +523,14 @@ public class CloudData {
             boolean exempt = profile.getTick() < 120
                     || GravityUtility.isCommonGravityExempt(profile, movementData, "GravityC", true)
                     || movementData.getMovingOnIceTicks() > 0 || movementData.isNearWall() || movementData.isNearPane();
-            String mode = exempt ? "reset" : profile.isBedrockPlayer() ? "keep" : "evaluate";
+            String mode = exempt ? "reset" : "evaluate";
             double off1 = Math.abs(deltaY - pred1.prediction);
             double off2 = Math.abs(deltaY - pred2.prediction);
 
             addGlobal(fields, "gravityCMode", mode);
+            if (movementData.getLiquidData().active()) {
+                normalPred1 = normalPred2 = movementData.getLiquidData().passive;
+            }
             addGlobal(fields, "normalPred1", normalPred1);
             addGlobal(fields, "normalPred2", normalPred2);
             addGlobal(fields, "prediction1", pred1.prediction);
@@ -797,6 +810,7 @@ public class CloudData {
                 } else status = "clear";
             }
 
+            if (floorUnknown) status = "skip";
             addGlobal(fields, "motionEStatus", status);
             addGlobal(fields, "waterMode", waterMode);
             addGlobal(fields, "waterLocation", waterLocation);

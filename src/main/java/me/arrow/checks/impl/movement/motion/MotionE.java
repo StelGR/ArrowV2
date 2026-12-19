@@ -113,8 +113,17 @@ public class MotionE extends Check {
     }
 
     private void handleEngineFlag(MovementEngineClient.Flag flag) {
-        if (!"WALKING_ON_WATER".equals(flag.getRuleId())) return;
         JsonObject values = flag.getValues();
+        if ("WALKING_ON_WATER".equals(flag.getRuleId()) && values.has("launches")) {
+            String info = "mode " + MovementEngineUtil.value(values, "waterMode")
+                    + "\nlaunches " + MovementEngineUtil.value(values, "launches")
+                    + "\nlastDeltaY " + MovementEngineUtil.value(values, "lastDeltaY")
+                    + "\ndeltaY " + MovementEngineUtil.value(values, "deltaY");
+            profile.getCheckHolder().getMovementCheck().failFromMovementEngine(
+                    flag.getTargetCheckId(), "Unsupported water jumps", info);
+            return;
+        }
+        if (!"WALKING_ON_WATER".equals(flag.getRuleId())) return;
         String info = "mode " + MovementEngineUtil.value(values, "waterMode")
                 + "\nwater " + MovementEngineUtil.value(values, "waterLocation")
                 + "\nsamples " + MovementEngineUtil.number(values, "stationarySamples")

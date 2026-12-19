@@ -299,7 +299,7 @@ public class Profile implements CoreProfile {
 
         if (OtherUtility.isFlying(event.getPacketType())) {
             simulation.simulateMovement(0, 0, false);
-            movementData.updateWaterPrediction(this);
+            movementData.updateLiquidPrediction(this);
         }
 
         this.checkHolder.handleFastBreak(event);

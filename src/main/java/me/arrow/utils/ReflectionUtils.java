@@ -914,7 +914,7 @@ public class ReflectionUtils {
         } catch (Throwable ignored) {}
 
         // If it's movement speed and instance wasn't found, fallback to walkSpeed / 2.0
-        if (attributeName.toUpperCase().contains("SPEED") || attributeName.toUpperCase().contains("MOVEMENT")) {
+        if ("MOVEMENT_SPEED".equalsIgnoreCase(attributeName) || "GENERIC_MOVEMENT_SPEED".equalsIgnoreCase(attributeName)) {
             try {
                 double walkSpeedVal = player.getWalkSpeed() / 2.0D;
                 if (walkSpeedVal > 0.0D && Double.isFinite(walkSpeedVal)) {

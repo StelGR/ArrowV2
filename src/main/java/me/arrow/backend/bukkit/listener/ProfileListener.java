@@ -84,11 +84,7 @@ public class ProfileListener implements Listener {
         Profile profile = this.plugin.getProfileManager().getProfile(player);
         if (profile == null) return;
 
-        if (profile.isAlerts()) {
-            this.plugin.getAlertManager().addPlayerToAlerts(player.getUniqueId());
-        } else {
-            this.plugin.getAlertManager().removePlayerFromAlerts(player.getUniqueId());
-        }
+        this.plugin.getAlertManager().refresh(profile);
 
         VelocityAlertBridge.sendPreference(player, profile.isVelocityAlerts());
     }

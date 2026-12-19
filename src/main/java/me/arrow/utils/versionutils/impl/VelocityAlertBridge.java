@@ -4,6 +4,7 @@ import com.google.common.collect.Iterables;
 import com.github.retrooper.packetevents.PacketEvents;
 import com.github.retrooper.packetevents.manager.server.ServerVersion;
 import me.arrow.Arrow;
+import me.arrow.managers.AlertManager.Recipient;
 import me.arrow.managers.profile.Profile;
 import me.arrow.utils.ChatUtils;
 import org.bukkit.Bukkit;
@@ -208,36 +209,13 @@ public class VelocityAlertBridge implements PluginMessageListener {
             Bukkit.getConsoleSender().sendMessage(colored);
 
             // 2. Broadcast to operators or players with arrow.alerts on this server
-            for (Player online : Bukkit.getOnlinePlayers()) {
-                Profile profile = Arrow.getInstance() == null || Arrow.getInstance().getProfileManager() == null
-                        ? null
-                        : Arrow.getInstance().getProfileManager().getProfile(online);
-                if (profile != null && !profile.isVelocityAlerts()) {
-                    continue;
-                }
-
-                boolean isOp = online.isOp();
-                boolean hasPerm = online.hasPermission("arrow.alerts");
-
-                if (hasRecipientList) {
-                    if (!deliveredPlayerIds.contains(online.getUniqueId()) && (isOp || hasPerm)) {
-                        online.sendMessage(colored);
-                    }
-                    continue;
-                }
-
-                // If Velocity already delivered to players with arrow.alerts via proxy chat,
-                // only deliver here to local OPs who do NOT have proxy arrow.alerts permission
-                // to prevent double messages.
-                if (deliveredToProxyPlayers) {
-                    if (isOp && !hasPerm) {
-                        online.sendMessage(colored);
-                    }
-                } else {
-                    if (isOp || hasPerm) {
-                        online.sendMessage(colored);
-                    }
-                }
+            for (Recipient recipient : Arrow.getInstance().getAlertManager().recipients()) {
+                Player online = recipient.player;
+                if (!recipient.velocity || !online.isOnline()) continue;
+                // Older proxy versions report delivery by permission instead of listing recipients.
+                boolean delivered = hasRecipientList ? deliveredPlayerIds.contains(online.getUniqueId())
+                        : deliveredToProxyPlayers && recipient.hasAlertsPermission;
+                if (!delivered) online.sendMessage(colored);
             }
 
         } catch (Throwable throwable) {
