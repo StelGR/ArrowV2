@@ -48,6 +48,7 @@ import me.arrow.checks.impl.movement.motion.*;
 import me.arrow.checks.impl.movement.speed.*;
 import me.arrow.checks.impl.simulation.Combat;
 import me.arrow.checks.impl.simulation.Movement;
+import me.arrow.checks.impl.simulation.fullSim.Simulation;
 import me.arrow.checks.impl.simulation.Network;
 import me.arrow.checks.impl.simulation.World;
 import me.arrow.checks.types.Check;
@@ -92,7 +93,7 @@ public class CheckHolder {
 
     public void runChecks(PacketReceiveEvent event) {
         boolean movementPacket = OtherUtility.isFlying(event.getPacketType());
-        boolean sendFrame = movementPacket && MovementEngineManager.getClient() != null;
+        boolean sendFrame = movementPacket && MovementEngineManager.isCloudMovementEnabled() && MovementEngineManager.getClient() != null;
         if (sendFrame) beginMovementFrame();
         else if (movementPacket) cloudData = null;
 
@@ -130,7 +131,7 @@ public class CheckHolder {
                     || check.getClass().getPackage().getName().startsWith("me.arrow.checks.impl.movement.");
             if (movementCheck) {
                 String checkId = check.getClass().getSimpleName();
-                if (!"GroundC".equals(checkId) && !"MotionC".equals(checkId)) {
+                if (!"GroundC".equals(checkId) && !"MotionC".equals(checkId) && !"Simulation".equals(checkId)) {
                     this.cloudData.setCheckEnabled(checkId, check.isEnabled());
                 }
             }
@@ -271,8 +272,8 @@ public class CheckHolder {
 
                 new SpeedA(this.profile),
                 new SpeedB(this.profile),
+                new Simulation(this.profile),
 
-                new NoSlowdown(this.profile),
                 new OmniSprintA(this.profile),
 
                 new GroundA(this.profile),

@@ -3,6 +3,7 @@ package me.arrow.utils;
 import com.github.retrooper.packetevents.protocol.world.states.WrappedBlockState;
 import lombok.Getter;
 import me.arrow.playerdata.cache.ChunkCache;
+import me.arrow.managers.profile.Profile;
 import me.arrow.utils.custom.CustomLocation;
 import me.arrow.utils.custom.materials.MaterialType;
 import me.arrow.utils.custom.materials.PEMaterials;
@@ -206,19 +207,43 @@ public class CollisionUtils {
             return MoveUtils.FRICTION;
         }
 
-        switch (type) {
-            case SLIME_BLOCK:
-                return .8F;
-            case ICE:
-            case PACKED_ICE:
-                return .98F;
-            case BLUE_ICE:
-                return .989F;
-            default:
-                if ("FROSTED_ICE".equals(type.name())) {
-                    return .98F;
-                }
-                return MoveUtils.FRICTION_FACTOR;
+        return blockSlipperiness(type.name());
+    }
+
+    /** Powder snow has a player-dependent collision shape. */
+    public static List<PEMaterials.CollisionBounds> powderSnowBounds(Profile profile, CustomLocation location,
+                                                                      int x, int y, int z) {
+        com.github.retrooper.packetevents.protocol.player.ClientVersion version = profile.getVersion();
+        if (!profile.isBedrockPlayer() && version != null
+                && version.isOlderThan(com.github.retrooper.packetevents.protocol.player.ClientVersion.V_1_17)) {
+            return java.util.Collections.emptyList();
+        }
+        boolean leather = false;
+        try {
+            org.bukkit.inventory.ItemStack boots = profile.getPlayer().getInventory().getBoots();
+            leather = boots != null && boots.getType().name().equals("LEATHER_BOOTS");
+        } catch (RuntimeException ignored) {
+        }
+        double height = powderSnowHeight(location.getY() - y, leather, profile.getActionData().isSneaking(),
+                Math.max(profile.getMovementData().getFallDistance(), profile.getMovementData().getLastFallDistance()));
+        if (height == 0.0D) return java.util.Collections.emptyList();
+        return java.util.Collections.singletonList(new PEMaterials.CollisionBounds(x, y, z, x + 1.0D, y + height, z + 1.0D));
+    }
+
+    public static double powderSnowHeight(double feetAboveBlock, boolean leather, boolean descending, double fallDistance) {
+        if (fallDistance > 2.5D) return 0.9D;
+        return leather && !descending && feetAboveBlock >= 1.0D - 1.0E-5D ? 1.0D : 0.0D;
+    }
+
+    static float blockSlipperiness(String name) {
+        switch (name) {
+            case "SLIME_BLOCK": return 0.8F;
+            case "BLUE_ICE": return 0.989F;
+            case "ICE":
+            case "PACKED_ICE":
+            case "FROSTED_ICE":
+            case "BRITTLE_ICE": return 0.98F;
+            default: return MoveUtils.FRICTION_FACTOR;
         }
     }
 
@@ -529,78 +554,10 @@ public class CollisionUtils {
                         continue;
                     }
 
-                    // Pure water blocks have no solid collision: player is inside water!
-                    if (isWater) {
-                        return true;
-                    }
-
-                    // For waterlogged blocks, inspect the solid collision geometry of the block
-                    WrappedBlockState state = cache.getBlockState(worldName, bx, by, bz);
-
-                    // 1. Slabs
-                    boolean isSlab = PEMaterials.isSlab(state)
-                            || mat.name().contains("SLAB")
-                            || mat.name().contains("STEP");
-
-                    if (isSlab) {
-                        String slabType = state != null ? String.valueOf(state.getTypeData()) : null;
-                        if (slabType == null || "null".equalsIgnoreCase(slabType)) {
-                            int legacyData = cache.getLegacyBlockData(worldName, bx, by, bz);
-                            if (legacyData >= 0) {
-                                if ((legacyData & 0x10) != 0 || PEMaterials.isDoubleSlab(state)) {
-                                    slabType = "DOUBLE";
-                                } else {
-                                    slabType = (legacyData & 0x8) != 0 ? "TOP" : "BOTTOM";
-                                }
-                            }
-                        }
-                        if ("DOUBLE".equalsIgnoreCase(slabType)) {
-                            continue; // Double slab is fully solid
-                        }
-                        if ("TOP".equalsIgnoreCase(slabType)) {
-                            // Solid is [by + 0.5, by + 1.0], water is [by, by + 0.5]
-                            if (overlapMinY < by + 0.5D) {
-                                return true;
-                            }
-                            continue;
-                        }
-                        // BOTTOM slab: solid is [by, by + 0.5], water is [by + 0.5, waterMaxY]
-                        if (overlapMaxY > by + 0.5D) {
-                            return true;
-                        }
-                        continue;
-                    }
-
-                    // 2. Generic partial blocks: fetch collision bounding boxes
-                    List<PEMaterials.CollisionBounds> bounds = null;
-                    if (state != null) {
-                        bounds = PEMaterials.getCollisionBounds(state, bx, by, bz);
-                    }
-                    if (bounds == null) {
-                        int legacyData = cache.getLegacyBlockData(worldName, bx, by, bz);
-                        if (legacyData >= 0 && PEMaterials.isLegacySlabMaterial(mat)) {
-                            bounds = PEMaterials.getCollisionBounds(mat, legacyData, bx, by, bz);
-                        }
-                    }
-                    if (bounds == null || bounds.isEmpty()) {
-                        // Passable waterlogged blocks like signs, banners, ladders
-                        return true;
-                    }
-
-                    // Check if the player overlap is completely inside any solid collision box
-                    boolean fullyInsideSolid = false;
-                    for (PEMaterials.CollisionBounds box : bounds) {
-                        if (box.minX <= overlapMinX && box.maxX >= overlapMaxX
-                                && box.minY <= overlapMinY && box.maxY >= overlapMaxY
-                                && box.minZ <= overlapMinZ && box.maxZ >= overlapMaxZ) {
-                            fullyInsideSolid = true;
-                            break;
-                        }
-                    }
-
-                    if (!fullyInsideSolid) {
-                        return true;
-                    }
+                    // Fluid occupancy is independent of the block's collision shape.
+                    // Waterlogged fences and walls contain source water throughout
+                    // the fluid cell, even where their solid shape also exists.
+                    return true;
                 }
             }
         }
@@ -1055,6 +1012,12 @@ public class CollisionUtils {
     public static NearbyBlocksResult getNearbyBlocks(final CustomLocation location,
                                                      final CustomLocation previousLocation,
                                                      final boolean async) {
+        return getNearbyBlocks(location, previousLocation, async, null);
+    }
+
+    public static NearbyBlocksResult getNearbyBlocks(final CustomLocation location,
+                                                     final CustomLocation previousLocation,
+                                                     final boolean async, final Profile profile) {
 
         NearbyBlocksResult result = new NearbyBlocksResult();
 
@@ -1131,17 +1094,50 @@ public class CollisionUtils {
         }
 
         /* Ground and ceiling state come from collision shapes, not the wider nearby-material scan. */
-        result.resolveExactCollision(location, previousLocation);
+        result.resolveExactCollision(location, previousLocation, profile);
 
         return result;
+    }
+
+    /** The closest collision-bearing support block, using vanilla's center-distance tie break. */
+    @Getter
+    public static final class SupportPosition {
+        private final int x, y, z;
+        private final Material material;
+
+        private SupportPosition(int x, int y, int z, Material material) {
+            this.x = x;
+            this.y = y;
+            this.z = z;
+            this.material = material;
+        }
+
+        static boolean closer(int x, int y, int z, int oldX, int oldY, int oldZ,
+                              double px, double py, double pz) {
+            double distance = distanceSquared(x, y, z, px, py, pz);
+            double previous = distanceSquared(oldX, oldY, oldZ, px, py, pz);
+            if (distance != previous) return distance < previous;
+            if (y != oldY) return y > oldY;
+            if (z != oldZ) return z > oldZ;
+            return x > oldX;
+        }
+
+        private static double distanceSquared(int x, int y, int z, double px, double py, double pz) {
+            double dx = x + 0.5D - px, dy = y + 0.5D - py, dz = z + 0.5D - pz;
+            return dx * dx + dy * dy + dz * dz;
+        }
     }
 
     @Getter
     public static class NearbyBlocksResult {
 
         private final List<Material> blockTypes = new ArrayList<>();
+        private final List<Material> groundSupportMaterials = new ArrayList<>();
+        private SupportPosition supportPosition;
 
         private boolean exactGroundSupport, landingGroundSupport, blockAbove, nearWaterLogged;
+        private double groundContactDistance = Double.POSITIVE_INFINITY;
+        private double groundContactY = Double.NaN;
         private boolean unresolvedCollisionShape;
 
         private void handle(CustomLocation location) {
@@ -1174,7 +1170,7 @@ public class CollisionUtils {
             this.blockTypes.add(type);
         }
 
-        private void resolveExactCollision(CustomLocation location, CustomLocation previousLocation) {
+        private void resolveExactCollision(CustomLocation location, CustomLocation previousLocation, Profile profile) {
             if (location == null || location.getWorld() == null) {
                 return;
             }
@@ -1227,7 +1223,10 @@ public class CollisionUtils {
                         probe.setY(y + 0.5D);
                         probe.setZ(z + 0.5D);
 
-                        Material material = ChunkCache.get().getBlock(probe);
+                        WrappedBlockState clientState = profile == null ? null
+                                : profile.getClientWorldTracker().getDifferentClientState(location.getWorld(), x, y, z);
+                        Material material = clientState == null ? ChunkCache.get().getBlock(probe)
+                                : PEMaterials.materialFromState(clientState.getType());
                         if (material == null && !ChunkCache.get().isChunkLoaded(probe)) {
                             // Do not interpret an uncached chunk as air or valid ground.
                             this.unresolvedCollisionShape = true;
@@ -1270,13 +1269,14 @@ public class CollisionUtils {
                                         y,
                                         z
                                 );
-                        WrappedBlockState cachedState = ChunkCache.get().getBlockState(probe);
+                        WrappedBlockState cachedState = clientState == null
+                                ? ChunkCache.get().getBlockState(probe) : clientState;
                         boolean needsExactStateShape = !PEMaterials.usesLegacyServerShapes()
                                 && (cachedState != null
                                 ? PEMaterials.requiresStatefulCollision(cachedState)
                                 : PEMaterials.requiresStatefulCollision(material))
                                 && !PEMaterials.hasCachedCollisionShape(cachedState);
-                        boolean useLegacyMetadata = legacyData >= 0
+                        boolean useLegacyMetadata = clientState == null && legacyData >= 0
                                 && !PEMaterials.isDoubleSlab(cachedState)
                                 && (PEMaterials.isLegacySlabMaterial(material)
                                 || PEMaterials.isCarpet(material)
@@ -1290,13 +1290,20 @@ public class CollisionUtils {
                                 || PEMaterials.isEndPortalFrame(material)
                                 || ((PEMaterials.isAnvil(material) || PEMaterials.isAnvil(cachedState))
                                 && PEMaterials.usesLegacyServerShapes())
-                                || PEMaterials.isStair(material)
+                                || (PEMaterials.isStair(material) && PEMaterials.usesLegacyServerShapes())
                                 || PEMaterials.isPistonHead(material)
                                 || PEMaterials.isPistonBase(material));
 
                         List<PEMaterials.CollisionBounds> boxes;
 
-                        if (useLegacyMetadata && PEMaterials.isDoor(material)) {
+                        if (profile != null && profile.getClientWorldTracker().usesLegacyBedShape(material)) {
+                            boxes = PEMaterials.legacyBedBounds(x, y, z);
+                        } else if (clientState != null) {
+                            boxes = PEMaterials.getCollisionBounds(clientState, x, y, z);
+                        } else if (useLegacyMetadata && PEMaterials.isStair(material)) {
+                            boxes = PEMaterials.legacyStairBounds(location.getWorld().getName(), legacyData, x, y, z);
+                            if (boxes == null) this.unresolvedCollisionShape = true;
+                        } else if (useLegacyMetadata && PEMaterials.isDoor(material)) {
                             int lowerData = (legacyData & 0x8) != 0
                                     ? ChunkCache.get().getLegacyBlockData(location.getWorld().getName(), x, y - 1, z)
                                     : legacyData;
@@ -1311,13 +1318,16 @@ public class CollisionUtils {
                         } else {
                             boxes = ChunkCache.get().getCollisionBounds(location.getWorld(), x, y, z);
                         }
+                        if (profile != null && material != null && material.name().equals("POWDER_SNOW")) {
+                            boxes = powderSnowBounds(profile, location, x, y, z);
+                        }
                         boolean trapdoorCandidate = PEMaterials.isTrapdoor(material)
                                 || PEMaterials.isTrapdoor(cachedState);
                         boolean snowLayerCandidate = PEMaterials.isSnowLayer(material)
                                 || PEMaterials.isSnowLayer(cachedState);
                         // If packet state and cached legacy metadata do not contain enough
                         // shape data, leave it unresolved rather than reading the live world.
-                        if (boxes == null && (needsExactStateShape || trapdoorCandidate || snowLayerCandidate)) {
+                        if (boxes == null && (clientState != null || needsExactStateShape || trapdoorCandidate || snowLayerCandidate)) {
                             this.unresolvedCollisionShape = true;
                         }
 
@@ -1340,7 +1350,12 @@ public class CollisionUtils {
                             }
                         }
 
-                        if (boxes == null && !needsExactStateShape) {
+                        if (boxes == null && PEMaterials.usesLegacyServerShapes() && PEMaterials.isStair(material)) {
+                            this.unresolvedCollisionShape = true;
+                        }
+
+                        if (boxes == null && clientState == null && !needsExactStateShape
+                                && !(PEMaterials.usesLegacyServerShapes() && PEMaterials.isStair(material))) {
                             boxes = PEMaterials.getCollisionBounds(material, x, y, z);
                         }
 
@@ -1355,8 +1370,18 @@ public class CollisionUtils {
                         boolean pistonHeadHasExactSupport = false;
                         if (boxes != null) {
                             for (PEMaterials.CollisionBounds box : boxes) {
-                                if (!this.exactGroundSupport
-                                        && overlapsHorizontally(
+                                if (overlapsHorizontally(box,
+                                        location.getX() - GROUND_PLAYER_HALF_WIDTH,
+                                        location.getZ() - GROUND_PLAYER_HALF_WIDTH,
+                                        location.getX() + GROUND_PLAYER_HALF_WIDTH,
+                                        location.getZ() + GROUND_PLAYER_HALF_WIDTH)) {
+                                    double distance = Math.abs(box.maxY - feetY);
+                                    if (distance < groundContactDistance) {
+                                        groundContactDistance = distance;
+                                        groundContactY = box.maxY;
+                                    }
+                                }
+                                if (overlapsHorizontally(
                                                 box,
                                                 location.getX() - GROUND_PLAYER_HALF_WIDTH,
                                                 location.getZ() - GROUND_PLAYER_HALF_WIDTH,
@@ -1365,11 +1390,16 @@ public class CollisionUtils {
                                         )
                                         && Math.abs(box.maxY - feetY) <= GROUND_SUPPORT_VERTICAL_TOLERANCE) {
                                     this.exactGroundSupport = true;
+                                    if (material != null && (supportPosition == null || SupportPosition.closer(
+                                            x, y, z, supportPosition.x, supportPosition.y, supportPosition.z,
+                                            location.getX(), feetY, location.getZ()))) {
+                                        supportPosition = new SupportPosition(x, y, z, material);
+                                    }
+                                    addGroundSupportMaterial(material);
                                     if (pistonHead) pistonHeadHasExactSupport = true;
                                 }
 
-                                if (!this.landingGroundSupport
-                                        && descending
+                                if (descending
                                         && overlapsHorizontally(
                                                 box,
                                                 sweepMinX, sweepMinZ,
@@ -1377,6 +1407,7 @@ public class CollisionUtils {
                                         )
                                         && Math.abs(box.maxY - feetY) <= GROUND_SUPPORT_VERTICAL_TOLERANCE) {
                                     this.landingGroundSupport = true;
+                                    addGroundSupportMaterial(material);
                                 }
 
                                 if (!this.blockAbove && box.intersects(
@@ -1435,8 +1466,23 @@ public class CollisionUtils {
                     && box.minZ < maxZ - GROUND_OVERLAP_EPSILON;
         }
 
+        private void addGroundSupportMaterial(Material material) {
+            if (material != null && !groundSupportMaterials.contains(material)) {
+                groundSupportMaterials.add(material);
+            }
+        }
+
         public boolean hasBlockAbove() {
             return blockAbove;
+        }
+
+        public boolean hasGroundContact(double tolerance) {
+            return groundContactDistance <= tolerance;
+        }
+
+        /** Top of the closest collision shape under the current footprint. */
+        public double getGroundContactY() {
+            return groundContactY;
         }
 
         public boolean hasExactGroundSupport() {

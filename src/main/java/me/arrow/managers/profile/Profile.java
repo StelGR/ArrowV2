@@ -298,6 +298,7 @@ public class Profile implements CoreProfile {
         this.exempt.handleExempts(event.getTimestamp());
 
         if (OtherUtility.isFlying(event.getPacketType())) {
+            movementData.updateEntityPush();
             simulation.simulateMovement(0, 0, false);
             movementData.updateLiquidPrediction(this);
         }

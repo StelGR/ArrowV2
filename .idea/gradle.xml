@@ -7,7 +7,7 @@
         <option name="externalProjectPath" value="$PROJECT_DIR$/fabric" />
         <option name="modules">
           <set>
-            <option value="$PROJECT_DIR$/../../../../Storage/GithubJavaProjects/Arrow Anticheat/ArrowV2/fabric" />
+            <option value="$PROJECT_DIR$/fabric" />
           </set>
         </option>
         <option name="resolveExternalAnnotations" value="true" />

@@ -22,7 +22,10 @@ public class GeysersTracker implements Processor {
     Profile profile;
 
     @Getter
-    boolean beingPushedByGeyser;
+    volatile boolean beingPushedByGeyser;
+
+    // Maximum pre-launch vertical speed for the last intersected active column.
+    private volatile double launchLimit;
 
     int trackerTick;
     int lastPushedTick = Integer.MIN_VALUE;
@@ -42,6 +45,7 @@ public class GeysersTracker implements Processor {
 
     public void stop() {
         beingPushedByGeyser = false;
+        launchLimit = 0.0D;
         lastPushedTick = Integer.MIN_VALUE;
         trackerTick = 0;
     }
@@ -56,11 +60,13 @@ public class GeysersTracker implements Processor {
 
         if (player == null || !player.isOnline() || player.isDead()) {
             beingPushedByGeyser = false;
+            launchLimit = 0.0D;
             return;
         }
 
-        boolean pushed = isInsideActiveGeyserColumn(player);
-
+        double limit = getActiveGeyserLimit(player);
+        boolean pushed = limit > 0.0D;
+        launchLimit = limit;
         beingPushedByGeyser = pushed;
 
         if (pushed) {
@@ -68,48 +74,75 @@ public class GeysersTracker implements Processor {
         }
     }
 
-    private boolean isInsideActiveGeyserColumn(Player player) {
+    /** Returns the launch threshold only for an unobstructed active geyser column. */
+    public double getLaunchLimit() {
+        return launchLimit;
+    }
+
+    private double getActiveGeyserLimit(Player player) {
         try {
-            if (PacketEvents.getAPI().getServerManager().getVersion().isNewerThanOrEquals(ServerVersion.V_26_2)) {
-
-                World world = player.getWorld();
-                BoundingBox box = player.getBoundingBox();
-
-                int minX = floor(box.getMinX() + 1.0E-7D);
-                int maxX = floor(box.getMaxX() - 1.0E-7D);
-                int minZ = floor(box.getMinZ() + 1.0E-7D);
-                int maxZ = floor(box.getMaxZ() - 1.0E-7D);
-
-                int topY = Math.min(world.getMaxHeight() - 1, floor(box.getMinY()));
-                int bottomY = Math.max(world.getMinHeight(), topY - SCAN_DOWN_BLOCKS);
-
-                for (int x = minX; x <= maxX; x++) {
-                    for (int z = minZ; z <= maxZ; z++) {
-                        for (int y = topY; y >= bottomY; y--) {
-
-                            if (!CollisionUtils.isChunkLoaded(new Location(world, x, y, z))) continue;
-                            Block block = world.getBlockAt(x, y, z);
-
-                            if (!(block.getBlockData() instanceof PotentSulfur)) {
-                                continue;
-                            }
-                            PotentSulfur sulfur = (PotentSulfur) block.getBlockData();
-
-                            if (!isActiveGeyserState(sulfur.getPotentSulfurState())) {
-                                continue;
-                            }
-
-                            if (intersectsGeyserColumn(box, x, y, z)) {
-                                return true;
-                            }
+            if (PacketEvents.getAPI().getServerManager().getVersion().isOlderThan(ServerVersion.V_26_2)) return 0.0D;
+            World world = player.getWorld();
+            BoundingBox box = player.getBoundingBox();
+            int minX = floor(box.getMinX() + 1.0E-7D), maxX = floor(box.getMaxX() - 1.0E-7D);
+            int minZ = floor(box.getMinZ() + 1.0E-7D), maxZ = floor(box.getMaxZ() - 1.0E-7D);
+            int topY = Math.min(world.getMaxHeight() - 1, floor(box.getMinY()));
+            int bottomY = Math.max(world.getMinHeight(), topY - SCAN_DOWN_BLOCKS);
+            double limit = 0.0D;
+            for (int x = minX; x <= maxX; x++) {
+                for (int z = minZ; z <= maxZ; z++) {
+                    if (!world.isChunkLoaded(x >> 4, z >> 4)) continue;
+                    for (int y = topY; y >= bottomY; y--) {
+                        Block block = world.getBlockAt(x, y, z);
+                        if (!block.getType().name().equals("POTENT_SULFUR") || !(block.getBlockData() instanceof PotentSulfur)) continue;
+                        PotentSulfur sulfur = (PotentSulfur) block.getBlockData();
+                        if (!isActiveGeyserState(sulfur.getPotentSulfurState())) continue;
+                        int waterHeight = waterHeight(world, x, y, z);
+                        if (waterHeight <= 0) continue;
+                        int height = 0;
+                        while (height < 6 * waterHeight && y + 1 + height < world.getMaxHeight()
+                                && world.getBlockAt(x, y + 1 + height, z).isPassable()) height++;
+                        if (height > 0 && box.getMaxY() > y + 1 && box.getMinY() < y + 1 + height) {
+                            limit = Math.max(limit, 0.3F + waterHeight * 0.1D);
                         }
                     }
                 }
             }
-            return false;
-        } catch (NoSuchFieldError ignored) {
-            return false;
+            return limit;
+        } catch (LinkageError ignored) {
+            return 0.0D;
         }
+    }
+
+    private int waterHeight(World world, int x, int y, int z) {
+        return waterColumnHeight(offset -> {
+            if (y + offset >= world.getMaxHeight()) return -1;
+            Block block = world.getBlockAt(x, y + offset, z);
+            if (!block.isPassable()) return -1;
+            return isSourceWater(block) ? 1 : 0;
+        });
+    }
+
+    // The source must be found within five blocks. Five water blocks leave
+    // no position for the gas source in vanilla's search.
+    static int waterColumnHeight(java.util.function.IntUnaryOperator blockAt) {
+        for (int offset = 1; offset <= 5; offset++) {
+            int block = blockAt.applyAsInt(offset);
+            if (block < 0) return 0;
+            if (block == 0) return offset - 1;
+        }
+        return 0;
+    }
+
+    private boolean isSourceWater(Block block) {
+        String name = block.getType().name();
+        if (name.equals("BUBBLE_COLUMN") || name.equals("KELP") || name.equals("KELP_PLANT")
+                || name.equals("SEAGRASS") || name.equals("TALL_SEAGRASS")) return true;
+        org.bukkit.block.data.BlockData data = block.getBlockData();
+        if (name.equals("WATER") && data instanceof org.bukkit.block.data.Levelled)
+            return ((org.bukkit.block.data.Levelled) data).getLevel() == 0;
+        return data instanceof org.bukkit.block.data.Waterlogged
+                && ((org.bukkit.block.data.Waterlogged) data).isWaterlogged();
     }
 
     private boolean isActiveGeyserState(PotentSulfur.State state) {
@@ -121,18 +154,6 @@ public class GeysersTracker implements Processor {
 
         return name.equals("ERUPTING")
                 || name.equals("CONTINUOUS");
-    }
-
-    private boolean intersectsGeyserColumn(BoundingBox playerBox, int geyserX, int geyserY, int geyserZ) {
-        double maxX = geyserX + 1.0D;
-        double maxZ = geyserZ + 1.0D;
-        double minY = geyserY + 1.0D;
-
-        return playerBox.getMaxX() > (double) geyserX
-                && playerBox.getMinX() < maxX
-                && playerBox.getMaxZ() > (double) geyserZ
-                && playerBox.getMinZ() < maxZ
-                && playerBox.getMaxY() > minY;
     }
 
     private static int floor(double value) {

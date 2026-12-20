@@ -51,6 +51,8 @@ public abstract class Check extends AbstractCheck {
             boolean receiveEveryResult,
             Consumer<MovementEngineClient.Evaluation> resultHandler
     ) {
+        if (!MovementEngineManager.isCloudMovementEnabled()) return false;
+        long generation = MovementEngineManager.getGeneration();
         MovementEngineClient client = MovementEngineManager.getClient();
         if (client == null) return false;
 
@@ -61,6 +63,8 @@ public abstract class Check extends AbstractCheck {
         client.submitFrame(profile.getUUID().toString(), playerName, movementEngineStreamId,
                         sequence, checkId, data)
                 .whenCompleteAsync((evaluation, failure) -> {
+                    if (!MovementEngineManager.isCloudMovementEnabled()
+                            || generation != MovementEngineManager.getGeneration()) return;
                     if (failure != null) {
                         MovementEngineManager.reportTransportFailure(failure);
                         return;

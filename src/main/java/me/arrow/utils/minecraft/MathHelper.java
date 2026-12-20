@@ -44,6 +44,25 @@ public class MathHelper {
     /**
      * sin looked up in a table
      */
+    /** Minecraft 26.1+ uses double indexing, with rounded indices from 26.4. */
+    public static float sinModern(float radians, boolean rounded) {
+        double angle = radians;
+        if (rounded) {
+            int index = (int) ((long) (Math.abs(angle) * 10430.378350470453D + 0.5D) & 65535L);
+            return angle < 0.0D ? -SIN_TABLE[index] : SIN_TABLE[index];
+        }
+        return SIN_TABLE[(int) ((long) (angle * 10430.378350470453D) & 65535L)];
+    }
+
+    public static float cosModern(float radians, boolean rounded) {
+        double angle = radians;
+        if (rounded) {
+            angle = Math.abs(angle);
+            return SIN_TABLE[(int) ((long) (angle * 10430.378350470453D + 16384.0D + 0.5D) & 65535L)];
+        }
+        return SIN_TABLE[(int) ((long) (angle * 10430.378350470453D + 16384.0D) & 65535L)];
+    }
+
     public static float sin(float p_76126_0_) {
         return fastMath ? SIN_TABLE_FAST[(int) (p_76126_0_ * 651.8986F) & 4095] :
                 SIN_TABLE[(int) (p_76126_0_ * 10430.378F) & 65535];

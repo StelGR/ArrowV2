@@ -1096,7 +1096,35 @@ public class ReflectionUtils {
         return 0.1D;
     }
 
+    /** Returns NaN if the server does not expose individual speed modifiers. */
+    public static double getMovementSpeedWithSoulBonus(Player player, double soulBonus) {
+        Object instance = getAttribute(player, "MOVEMENT_SPEED");
+        Double base = instance == null ? null : readAttributeNumber(instance, true);
+        if (base == null || !Double.isFinite(base)) return Double.NaN;
+        Double result = getMovementSpeedWithoutSprintModifiers(instance, base, true, soulBonus);
+        return result == null ? Double.NaN : result;
+    }
+
+    /** Returns the movement efficiency without the vanilla Soul Speed modifier. */
+    public static double getMovementEfficiencyWithoutSoulSpeed(Player player) {
+        Object instance = getAttribute(player, "MOVEMENT_EFFICIENCY");
+        Double base = instance == null ? null : readAttributeNumber(instance, true);
+        if (base == null || !Double.isFinite(base)) return Double.NaN;
+        Double result = calculateAttributeModifiers(instance, base, false, true, 0.0D);
+        return result == null ? Double.NaN : result;
+    }
+
     private static Double getMovementSpeedWithoutSprintModifiers(Object instance, double baseValue) {
+        return getMovementSpeedWithoutSprintModifiers(instance, baseValue, false, 0.0D);
+    }
+
+    static Double getMovementSpeedWithoutSprintModifiers(Object instance, double baseValue,
+                                                         boolean replaceSoulSpeed, double soulBonus) {
+        return calculateAttributeModifiers(instance, baseValue, true, replaceSoulSpeed, soulBonus);
+    }
+
+    static Double calculateAttributeModifiers(Object instance, double baseValue, boolean removeSprint,
+                                              boolean replaceSoulSpeed, double soulBonus) {
         Object modifiersObject = invokeNoArg(instance, "getModifiers", "c", "a");
         if (!(modifiersObject instanceof Collection<?>)) {
             return null;
@@ -1108,7 +1136,8 @@ public class ReflectionUtils {
         double multiplyTotal = 1.0D;
 
         for (Object modifier : modifiers) {
-            if (modifier == null || isSprintingSpeedModifier(modifier)) {
+            if (modifier == null || (removeSprint && isSprintingSpeedModifier(modifier))
+                    || (replaceSoulSpeed && isSoulSpeedModifier(modifier))) {
                 continue;
             }
 
@@ -1133,7 +1162,7 @@ public class ReflectionUtils {
             }
         }
 
-        return (baseValue + additive) * (1.0D + multiplyBase) * multiplyTotal;
+        return (baseValue + additive + soulBonus) * (1.0D + multiplyBase) * multiplyTotal;
     }
 
     private static Double readModifierAmount(Object modifier) {
@@ -1172,6 +1201,16 @@ public class ReflectionUtils {
         if (normalized.contains("ADD_SCALAR") || normalized.contains("MULTIPLY_BASE")) return 1;
         if (normalized.contains("MULTIPLY_SCALAR_1") || normalized.contains("MULTIPLY_TOTAL")) return 2;
         return fallback >= 0 && fallback <= 2 ? fallback : -1;
+    }
+
+    private static boolean isSoulSpeedModifier(Object modifier) {
+        Object key = invokeNoArg(modifier, "getKey");
+        if (key != null) {
+            String name = String.valueOf(key).toLowerCase(Locale.ROOT);
+            if (name.equals("minecraft:enchantment.soul_speed") || name.equals("minecraft:soul_speed")) return true;
+        }
+        Object name = invokeNoArg(modifier, "getName");
+        return name != null && String.valueOf(name).equalsIgnoreCase("Soul speed boost");
     }
 
     private static boolean isSprintingSpeedModifier(Object modifier) {

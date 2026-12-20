@@ -113,6 +113,10 @@ public class GuiManager {
                         translate("&7Platform: "+MsgType.MAIN_THEME_COLOR.getMessage() + PlatformBackend.get().getPlatformType().getFriendlyName()),
                         translate("&7Java Version: "+MsgType.MAIN_THEME_COLOR.getMessage() + System.getProperty("java.version")),
                         translate("&7Cloud Connection: " + cloudStatus + " | " + movementCloudStatus),
+                        translate("&7Cloud movement: " + (MovementEngineManager.isCloudMovementEnabled() ? "&aEnabled" : "&cDisabled")),
+                        player.hasPermission(Permissions.ADMIN.getPermission())
+                                ? translate("&aLeft Click &7to toggle cloud movement until restart")
+                                : translate("&c&oRequires arrow.admin permissions"),
                         translate(guiLine())
                 )));
 
@@ -530,7 +534,7 @@ public class GuiManager {
                 )));
 
         boolean simulationMode = MovementEngineManager.isSimulationModeEnabled();
-        boolean simulationForced = !MovementEngineManager.isAvailable()
+        boolean simulationForced = (!MovementEngineManager.isCloudMovementEnabled() || !MovementEngineManager.isAvailable())
                 && !Config.Setting.SIMULATION_MODE.getBoolean();
         gui.setItem(36, generateItem(new ItemStack(Material.WATER_BUCKET, 1),
                 translate(MsgType.MAIN_THEME_COLOR.getMessage() + "Simulation Mode"),
@@ -540,7 +544,7 @@ public class GuiManager {
                         "",
                         translate("&7Configured: " + MsgType.MAIN_THEME_COLOR.getMessage() + Config.Setting.SIMULATION_MODE.getBoolean()),
                         translate("&7Active: " + MsgType.MAIN_THEME_COLOR.getMessage() + simulationMode),
-                        simulationForced ? translate("&cForced on while movement cloud is offline") : "",
+                        simulationForced ? translate("&cForced on while cloud movement is unavailable or disabled") : "",
                         translate(guiLine())
                 ), true, simulationMode));
 
@@ -806,12 +810,6 @@ public class GuiManager {
         gui.setItem(14, generateItem(new ItemStack(Material.CHEST, 1), translate(MsgType.MAIN_THEME_COLOR.getMessage() + "Inventory"),
             Arrays.asList(translate(guiLine()),
                 translate("&7Manage the inventory checks"),
-                translate(guiLine())
-        )));
-
-        gui.setItem(16, generateItem(new ItemStack(Material.SUGAR, 1), translate(MsgType.MAIN_THEME_COLOR.getMessage() + "No Slowdown"),
-            Arrays.asList(translate(guiLine()),
-                translate("&7Manage the no slowdown checks"),
                 translate(guiLine())
         )));
 

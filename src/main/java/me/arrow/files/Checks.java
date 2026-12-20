@@ -93,6 +93,12 @@ public class Checks implements Initializer {
 
         //Simulation Mode
 
+        SIMULATION("Simulation.enabled", true, "Enable the local movement simulation check."),
+        SIMULATION_MODE("Simulation.mode", CheckMode.FLAG.getCheckMode(), "Choose FLAG, MITIGATE or BOTH."),
+        SIMULATION_PUNISH_ENABLED("Simulation.punish.enabled", false, "Enable punishments for simulation."),
+        SIMULATION_PUNISH_MODE("Simulation.punish.mode", "BAN", "Punishment mode."),
+        SIMULATION_MAX_VL("Simulation.punish.vl", 30, "Violation limit for punishment."),
+
         MOVEMENT("Movement.enabled", true, "Should we enable this module?"),
         MOVEMENT_MODE("Movement.mode", CheckMode.BOTH.getCheckMode(), "Choose whether to flag, mitigate or do both (Must type all caps either FLAG, MITIGATE or BOTH)"),
         MOVEMENT_PUNISH("Movement.punish", "", "Punishment settings"),
@@ -632,12 +638,6 @@ public class Checks implements Initializer {
         BADPACKETS_E_PUNISH_ENABLED("BadPacketsE.punish.enabled", true, "Should punishments be enabled for this check?"),
         BADPACKETS_E_PUNISH_MODE("BadPacketsE.punish.mode", "KICK", "What punish mode should we use for this check (KICK or BAN)"),
         BADPACKETS_E_MAX_VL("BadPacketsE.punish.vl", 10, "The maximum violation amount a player needs to reach in order to get punished"),
-
-        NOSLOWDOWN_A("NoSlowdownA.enabled", true, "Should we enable this module?"),
-        NOSLOWDOWN_A_PUNISH("NoSlowdownA.punish", "", "Punishment settings"),
-        NOSLOWDOWN_A_PUNISH_ENABLED("NoSlowdownA.punish.enabled", false, "Should punishments be enabled for this check?"),
-        NOSLOWDOWN_A_PUNISH_MODE("NoSlowdownA.punish.mode", "KICK", "What punish mode should we use for this check (KICK or BAN)"),
-        NOSLOWDOWN_A_MAX_VL("NoSlowdownA.punish.vl", 15, "The maximum violation amount a player needs to reach in order to get punished"),
 
         SUSPICION("Suspicion.enabled", true, "Should we enable this module?"),
         SUSPICION_PUNISH("Suspicion.punish", "", "Punishment settings"),

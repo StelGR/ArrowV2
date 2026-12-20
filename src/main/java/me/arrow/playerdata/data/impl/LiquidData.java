@@ -3,7 +3,9 @@ package me.arrow.playerdata.data.impl;
 import com.github.retrooper.packetevents.protocol.player.ClientVersion;
 import me.arrow.checks.impl.movement.fly.GravityUtility;
 import me.arrow.managers.profile.Profile;
+import me.arrow.playerdata.processors.impl.CollisionProcessor.EntityPush;
 import me.arrow.utils.ReflectionUtils;
+import org.bukkit.util.Vector;
 
 /** Per-player horizontal and vertical liquid travel. The previous travel step supplies drag, the current one supplies input. */
 public class LiquidData {
@@ -12,14 +14,16 @@ public class LiquidData {
     private Medium origin = Medium.AIR, previous = Medium.AIR;
     private boolean sprinted, supported, shallow, flowing, skipped;
     private double lastGravity = 0.08D;
+    private BubbleMotion bubble = BubbleMotion.NONE;
+    public BubbleMotion getBubble() { return bubble; }
     private double actual;
     public double prediction, passive, tolerance;
     public String type;
 
     double limit, carry;
-    private double previousPush;
     private float drag = 0.91F;
     private boolean waterDrag, residual, externalImpulse;
+    private double lavaLimit = -1.0D;
 
     boolean applies(boolean destinationWet) {
         // Keep the same bound through a surface hop, including dry ticks before landing.
@@ -31,22 +35,34 @@ public class LiquidData {
         shallow = flowing = supported = waterDrag = residual = skipped = externalImpulse = false;
         type = null;
         drag = 0.91F;
-        limit = carry = previousPush = 0.0D;
+        limit = carry = 0.0D;
+        lavaLimit = -1.0D;
+        bubble = BubbleMotion.NONE;
     }
 
-    void applyImpulses(double confirmedSpeed, int pushers) {
-        // Entity velocity replaces motion. A nearby entity can push after travel,
-        // so the last contact can first be visible on the following packet.
-        double push = 0.05D * pushers;
-        double impulse = Math.max(0.0D, confirmedSpeed - carry) + Math.max(push, previousPush);
-        previousPush = push;
-        carry += impulse;
-        limit += impulse;
+    void applyImpulses(Vector velocity, boolean additive, double lastX, double lastZ, EntityPush previous, EntityPush current) {
+        double before = carry;
+        double length = Math.hypot(lastX, lastZ);
+        double x = length > 1.0E-9D ? lastX * carry / length : 0.0D;
+        double z = length > 1.0E-9D ? lastZ * carry / length : 0.0D;
+        if (velocity != null) {
+            if (!additive) x = z = 0.0D;
+            x += velocity.getX();
+            z += velocity.getZ();
+        }
+        if (length > 1.0E-9D || velocity != null) {
+            carry = EntityPush.maxSpeed(x, z, previous, current);
+        } else {
+            // An unreported displacement has no reliable direction.
+            carry += Math.max(Math.hypot(previous.x, previous.z), Math.hypot(current.x, current.z));
+        }
+        limit += carry - before;
     }
 
     void advance(double lastXZ, float slipperiness, boolean grounded, boolean modern, boolean sprint,
                  float speed, float efficiency, boolean grace, boolean jump, boolean external,
                  double resolution, boolean active) {
+        grounded |= supported;
         // Travel applies drag AFTER moving. Never use the destination's medium for this move.
         float previousDrag = drag;
         boolean inWater = origin == Medium.WATER;
@@ -80,7 +96,6 @@ public class LiquidData {
         if (jump && supported && (!inWater || shallow)) acceleration += 0.2F;
         // Normalized input has length at most one. Leave only floating-point rounding room.
         limit = active ? carry + acceleration + 1.0E-6D : 0.0D;
-        if (!active) previousPush = 0.0D;
         externalImpulse = external;
     }
     // Geyser positions originate as floats. Keep rounding outside the carried speed.
@@ -90,12 +105,40 @@ public class LiquidData {
 
     boolean inWater() { return origin == Medium.WATER; }
 
+    public double lavaHorizontalLimit() { return lavaLimit; }
+
     public boolean active() {
         return type != null;
     }
 
     void updateVertical(Profile profile, MovementData data, Medium destination, boolean floor, boolean shallowNow,
                 boolean flowingNow, double resolution) {
+        // The current move starts in the previous destination. Lava applies
+        // 0.5 horizontal drag after travel and 0.02 input on the next step.
+        if (origin == Medium.LAVA || origin == Medium.SHALLOW_LAVA) {
+            double previousXZ = Math.hypot(data.getPostElytraAdjustedLastDeltaX(), data.getPostElytraAdjustedLastDeltaZ());
+            if (lavaLimit >= 0.0D) previousXZ = Math.min(previousXZ, lavaLimit);
+            double drag = previous == Medium.LAVA || previous == Medium.SHALLOW_LAVA ? 0.5D
+                    : previous == Medium.WATER ? 0.9D
+                    : data.isLastOnGround() ? Math.max(0.546D, data.getLastFrictionFactor() * 0.91D) : 0.91D;
+            // Allow the lava current impulse, including the stronger Nether flow.
+            double lastX = data.getPostElytraAdjustedLastDeltaX();
+            double lastZ = data.getPostElytraAdjustedLastDeltaZ();
+            double length = Math.hypot(lastX, lastZ);
+            double scale = length > 1.0E-9D ? previousXZ * drag / length : 0.0D;
+            double x = lastX * scale, z = lastZ * scale;
+            Vector velocity = profile.getVelocityData().getSimulationVelocity();
+            if (velocity != null) {
+                if (!profile.getVelocityData().isSimulationAdditive()) x = z = 0.0D;
+                x += velocity.getX();
+                z += velocity.getZ();
+            }
+            lavaLimit = EntityPush.maxSpeed(x, z, data.getLastEntityPush(), data.getEntityPush()) + 0.027D;
+        } else {
+            lavaLimit = -1.0D;
+        }
+        BubbleMotion previousBubble = bubble;
+        bubble = BubbleMotion.contact(profile, data);
         type = null;
         tolerance = 0.0D;
         ClientVersion version = profile.getVersion();
@@ -104,14 +147,18 @@ public class LiquidData {
         if (profile.getTeleportData().isTeleporting()) {
             previous = origin = Medium.AIR;
             supported = skipped = flowing = false;
-        } else if (origin != Medium.AIR || previous != Medium.AIR) {
+            bubble = BubbleMotion.NONE;
+        } else if (origin != Medium.AIR || previous != Medium.AIR || previousBubble.active()) {
             double prior = supported && data.getLastDeltaY() < 0 ? 0 : data.getLastDeltaY();
             actual = data.getDeltaY();
             passive = vertical(prior, previous, modern, sprinted, lastGravity);
+            // The column changes velocity after the previous travel drag and
+            // before this tick's swim input. Multiple intersected blocks apply.
+            passive = previousBubble.apply(passive);
             double cutoff = version != null && version.isOlderThan(ClientVersion.V_1_9) ? 0.005D : 0.003D;
             if (Math.abs(passive) < cutoff) passive = 0;
             prediction = passive;
-            type = (origin == Medium.AIR ? previous : origin).name();
+            type = (origin == Medium.AIR ? (previous == Medium.AIR ? Medium.WATER : previous) : origin).name();
             tolerance = bedrock ? 0.025D : 1E-5D;
             if (skipped) tolerance += resolution * 2;
             if (flowing) tolerance += origin == Medium.WATER ? 0.014D : 0.007D;
@@ -138,6 +185,17 @@ public class LiquidData {
                 }
             }
             if (supported && (shallow || origin == Medium.AIR || bedrock)) candidate(GravityUtility.getExpectedJumpMotion(profile));
+            if (floor && actual <= 0.0D) {
+                candidate(0.0D);
+                // A downward move can stop partway through a tick on a fence,
+                // wall, slab or other partial collision shape.
+                if (data.getNearbyBlocksResult() != null && data.getLastLocation() != null) {
+                    double clipped = clippedFall(data.getLastLocation().getY(),
+                            data.getLocation().getY(), data.getNearbyBlocksResult().getGroundContactY(),
+                            passive, bedrock ? 0.025D : 1.0E-5D);
+                    if (Double.isFinite(clipped)) candidate(clipped);
+                }
+            }
             if (previous != Medium.AIR && data.isLastNearWall()) {
                 candidate(0.3F);
                 if (origin != Medium.AIR) candidate(0.3F + INPUT);
@@ -160,6 +218,13 @@ public class LiquidData {
 
     private void candidate(double velocity) {
         if (Math.abs(actual - velocity) < Math.abs(actual - prediction)) prediction = velocity;
+    }
+
+    static double clippedFall(double startY, double endY, double topY, double velocity, double tolerance) {
+        double displacement = topY - startY;
+        if (!Double.isFinite(displacement) || Math.abs(endY - topY) > tolerance
+                || displacement > 0.0D || velocity > displacement) return Double.NaN;
+        return displacement;
     }
 
     static double vertical(double dy, Medium medium, boolean modern, boolean sprint, double gravity) {

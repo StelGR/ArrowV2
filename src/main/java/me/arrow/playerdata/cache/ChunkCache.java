@@ -259,6 +259,11 @@ public class ChunkCache {
             return false;
         }
 
+        // Bubble direction is needed by movement prediction even though the
+        // column has no collision shape.
+        String name = state.getType().getName();
+        if ("minecraft:bubble_column".equalsIgnoreCase(name) || "bubble_column".equalsIgnoreCase(name)) return true;
+
         return PEMaterials.isSlab(state)
                 || PEMaterials.isCarpet(state)
                 || PEMaterials.isPistonHead(state)
@@ -881,11 +886,19 @@ public class ChunkCache {
      */
     public List<PEMaterials.CollisionBounds> getCollisionBounds(World world, int x, int y, int z) {
         if (world == null) return null;
+        return getCollisionBounds(world, x, y, z, getBlock(world.getName(), x, y, z));
+    }
+
+    public List<PEMaterials.CollisionBounds> getCollisionBounds(World world, int x, int y, int z, Material material) {
+        if (world == null) return null;
 
         String worldName = world.getName();
-        Material material = getBlock(worldName, x, y, z);
         if (material == null) return null;
         if (material == Material.AIR) return Collections.emptyList();
+
+        if (PEMaterials.usesLegacyServerShapes() && PEMaterials.isStair(material)) {
+            return PEMaterials.legacyStairBounds(worldName, getLegacyBlockData(worldName, x, y, z), x, y, z);
+        }
 
         WrappedBlockState state = getBlockState(worldName, x, y, z);
         if (state != null) {

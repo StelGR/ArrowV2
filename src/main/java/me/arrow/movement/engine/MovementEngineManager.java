@@ -10,6 +10,8 @@ import java.util.concurrent.atomic.AtomicLong;
 public class MovementEngineManager {
     @Getter
     private static volatile MovementEngineClient client;
+    private static volatile boolean runtimeEnabled;
+    private static final AtomicLong generation = new AtomicLong();
     private static final AtomicLong lastFailureLog = new AtomicLong();
     private static final AtomicLong lastCallbackFailureLog = new AtomicLong();
 
@@ -18,11 +20,16 @@ public class MovementEngineManager {
 
     public static synchronized void initialize() {
         shutdown();
-        if (!Config.Setting.MOVEMENT_ENGINE_ENABLED.getBoolean()) {
+        runtimeEnabled = Config.Setting.MOVEMENT_ENGINE_ENABLED.getBoolean();
+        if (!runtimeEnabled) {
             OtherUtility.log("[ArrowV2] Cloud movement checks disabled. Using local prediction only.");
             return;
         }
 
+        startClient();
+    }
+
+    private static void startClient() {
         String apiKey = Config.Setting.MOVEMENT_ENGINE_API_KEY.getString();
         if (apiKey == null || apiKey.trim().isEmpty()) {
             OtherUtility.log("[ArrowV2] No movement API key configured. Using local prediction only.");
@@ -66,7 +73,25 @@ public class MovementEngineManager {
         OtherUtility.log("[ArrowV2] Evaluator " + check + " flag callback failed for " + player + " (" + reason + ").");
     }
 
+    /** Runtime override only. The configuration is read again on the next initialization. */
+    public static synchronized boolean toggleCloudMovement() {
+        runtimeEnabled = !runtimeEnabled;
+        generation.incrementAndGet();
+        if (runtimeEnabled && client == null) startClient();
+        return runtimeEnabled;
+    }
+
+    public static boolean isCloudMovementEnabled() {
+        return runtimeEnabled;
+    }
+
+    public static long getGeneration() {
+        return generation.get();
+    }
+
     public static synchronized void shutdown() {
+        runtimeEnabled = false;
+        generation.incrementAndGet();
         MovementEngineClient current = client;
         client = null;
         if (current != null) current.shutdown();
@@ -78,6 +103,6 @@ public class MovementEngineManager {
     }
 
     public static boolean isSimulationModeEnabled() {
-        return !isAvailable() || Config.Setting.SIMULATION_MODE.getBoolean();
+        return !runtimeEnabled || !isAvailable() || Config.Setting.SIMULATION_MODE.getBoolean();
     }
 }

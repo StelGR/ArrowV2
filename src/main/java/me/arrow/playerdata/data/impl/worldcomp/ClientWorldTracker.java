@@ -3,7 +3,8 @@ package me.arrow.playerdata.data.impl.worldcomp;
 import com.github.retrooper.packetevents.event.PacketReceiveEvent;
 import com.github.retrooper.packetevents.event.PacketSendEvent;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
-import com.github.retrooper.packetevents.protocol.world.states.type.StateType;
+import com.github.retrooper.packetevents.protocol.world.states.WrappedBlockState;
+import com.github.retrooper.packetevents.protocol.player.ClientVersion;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerBlockChange;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerChunkData;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerMultiBlockChange;
@@ -61,7 +62,7 @@ public class ClientWorldTracker implements Data {
     private void handleBlockChange(WrapperPlayServerBlockChange change) {
         int x = change.getBlockPosition().getX(), y = change.getBlockPosition().getY(), z = change.getBlockPosition().getZ();
         try {
-            updateClientBlock(x, y, z, material(change.getBlockState().getType()));
+            updateClientBlock(x, y, z, change.getBlockState());
         } catch (Throwable ignored) {
         }
     }
@@ -71,23 +72,23 @@ public class ClientWorldTracker implements Data {
         int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
         for (WrapperPlayServerMultiBlockChange.EncodedBlock block : change.getBlocks()) {
             int x = block.getX(), y = block.getY(), z = block.getZ();
-            Material material = null;
+            WrappedBlockState state = null;
             try {
-                material = material(block.getBlockState(profile.getVersion()).getType());
+                state = block.getBlockState(change.getServerVersion().toClientVersion());
             } catch (Throwable ignored) {
             }
-            if (material == null) continue;
-            updateClientBlock(x, y, z, material);
+            if (state == null) continue;
+            updateClientBlock(x, y, z, state);
             minX = Math.min(minX, x); minY = Math.min(minY, y); minZ = Math.min(minZ, z);
             maxX = Math.max(maxX, x); maxY = Math.max(maxY, y); maxZ = Math.max(maxZ, z);
         }
         if (minX != Integer.MAX_VALUE) markPending(new PendingArea(minX, minY, minZ, maxX, maxY, maxZ, tick + PENDING_UPDATE_TICKS));
     }
 
-    private void updateClientBlock(int x, int y, int z, Material material) {
-        if (material == null) return;
+    private void updateClientBlock(int x, int y, int z, WrappedBlockState state) {
+        if (state == null) return;
         if (clientOverrides.size() >= MAX_CLIENT_OVERRIDES) clientOverrides.clear();
-        clientOverrides.put(blockKey(x, y, z), new ClientBlock(x, y, z, material));
+        clientOverrides.put(blockKey(x, y, z), new ClientBlock(x, y, z, state.clone()));
         markPending(new PendingArea(x, y, z, x, y, z, tick + PENDING_UPDATE_TICKS));
     }
 
@@ -133,6 +134,9 @@ public class ClientWorldTracker implements Data {
                 result.pendingLagCompensated = true;
                 continue;
             }
+            // Compare against the expected translated view, so a normal
+            // ViaBackwards substitution is not reported as a ghost block.
+            server = clientMaterial(server);
             if (sameFamily(client, server)) continue;
             boolean feet = feetOn(location, x, y, z), body = intersects(location, x, y, z, .001D);
             boolean head = headIn(location, x, y, z), wall = wallTouch(location, x, y, z, .04D);
@@ -192,9 +196,28 @@ public class ClientWorldTracker implements Data {
         pendingAreas.put(area.key(), area);
     }
 
-    private Material getClientMaterial(int x, int y, int z) {
+    /** Returns the block the client sees, including per-player block updates. Null means unknown. */
+    public Material getClientMaterial(int x, int y, int z) {
         ClientBlock override = clientOverrides.get(blockKey(x, y, z));
-        return override == null ? getServerMaterial(x, y, z) : override.material;
+        Material material = override == null ? getServerMaterial(x, y, z) : override.material;
+        return clientMaterial(material);
+    }
+
+    private Material clientMaterial(Material material) {
+        String replacement = legacyBlockReplacement(material, profile.getVersion(), profile.isBedrockPlayer());
+        return replacement == null ? material : PEMaterials.matchMaterialCompat(replacement);
+    }
+
+    // Default ViaBackwards replacements whose collision or movement differs
+    // from the server block. Bedrock uses its own block mappings.
+    static String legacyBlockReplacement(Material material, ClientVersion version, boolean bedrock) {
+        if (bedrock || material == null || version == null || version == ClientVersion.UNKNOWN) return null;
+        switch (material.name()) {
+            case "HONEY_BLOCK": return version.isOlderThan(ClientVersion.V_1_15) ? "slime_block" : null;
+            case "SOUL_SOIL": return version.isOlderThan(ClientVersion.V_1_16) ? "dirt" : null;
+            case "POWDER_SNOW": return version.isOlderThan(ClientVersion.V_1_17) ? "snow_block" : null;
+            default: return null;
+        }
     }
 
     private Material getServerMaterial(int x, int y, int z) {
@@ -204,8 +227,40 @@ public class ClientWorldTracker implements Data {
         return ChunkCache.get().getBlock(world, x, y, z);
     }
 
-    private Material material(StateType state) {
-        return state == null ? null : PEMaterials.materialFromState(state);
+    /** The packet state for a per-player override, or null when the shared cache applies. */
+    public WrappedBlockState getClientOverrideState(int x, int y, int z) {
+        ClientBlock override = clientOverrides.get(blockKey(x, y, z));
+        return override == null ? null : override.state;
+    }
+
+    /** Reuse the shared shape when the outgoing packet agrees with the cached world. */
+    public WrappedBlockState getDifferentClientState(World world, int x, int y, int z) {
+        WrappedBlockState state = getClientOverrideState(x, y, z);
+        ClientVersion version = profile.getVersion();
+        if (!profile.isBedrockPlayer() && version != null && version != ClientVersion.UNKNOWN
+                && version.isOlderThan(ClientVersion.V_1_17)) {
+            Material material = state == null
+                    ? (world == null ? null : ChunkCache.get().getBlock(world, x, y, z))
+                    : PEMaterials.materialFromState(state.getType());
+            String replacement = legacyBlockReplacement(material, version, false);
+            if (replacement != null) return WrappedBlockState.getByString("minecraft:" + replacement);
+        }
+        if (state == null || world == null) return state;
+        WrappedBlockState shared = ChunkCache.get().getBlockState(world, x, y, z);
+        return shared != null && shared.getGlobalId() == state.getGlobalId() ? null : state;
+    }
+
+    public boolean usesLegacyBedShape(Material material) {
+        ClientVersion version = profile.getVersion();
+        return !profile.isBedrockPlayer() && version != null && version.isOlderThan(ClientVersion.V_1_13)
+                && material != null && PEMaterials.isBedName(material.name());
+    }
+
+    public java.util.List<PEMaterials.CollisionBounds> getCollisionBounds(World world, int x, int y, int z, Material material) {
+        if (usesLegacyBedShape(material)) return PEMaterials.legacyBedBounds(x, y, z);
+        WrappedBlockState state = getDifferentClientState(world, x, y, z);
+        return state == null ? ChunkCache.get().getCollisionBounds(world, x, y, z, material)
+                : PEMaterials.getCollisionBounds(state, x, y, z);
     }
 
     private boolean hasCollision(Material material) {
@@ -333,12 +388,14 @@ public class ClientWorldTracker implements Data {
     private static final class ClientBlock {
         private final int x, y, z;
         private final Material material;
+        private final WrappedBlockState state;
 
-        private ClientBlock(int x, int y, int z, Material material) {
+        private ClientBlock(int x, int y, int z, WrappedBlockState state) {
             this.x = x;
             this.y = y;
             this.z = z;
-            this.material = material;
+            this.state = state;
+            this.material = PEMaterials.materialFromState(state.getType());
         }
 
         private boolean inChunk(int chunkX, int chunkZ) {

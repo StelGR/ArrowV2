@@ -76,6 +76,7 @@ public class MovementData implements Data {
 
     private boolean deepWater;
     private double lavaDepth;
+    private boolean wasInsideFlowingWater;
     private final LiquidData liquidData = new LiquidData();
 
     @Getter
@@ -115,6 +116,8 @@ public class MovementData implements Data {
 
     @Getter
     private int collidingEntityCount;
+    private CollisionProcessor.EntityPush entityPush = CollisionProcessor.EntityPush.NONE;
+    private CollisionProcessor.EntityPush lastEntityPush = CollisionProcessor.EntityPush.NONE;
 
     boolean packetMoving;
 
@@ -123,6 +126,11 @@ public class MovementData implements Data {
 
     @Getter
     CollisionUtils.NearbyBlocksResult nearbyBlocksResult;
+    @Getter
+    CollisionUtils.NearbyBlocksResult lastNearbyBlocksResult;
+    @Getter
+    CollisionUtils.NearbyBlocksResult lastLastNearbyBlocksResult;
+    boolean lastGroundContact, lastLastGroundContact;
 
     @Getter
     SlimeProcessor slimeProcessor;
@@ -331,6 +339,7 @@ public class MovementData implements Data {
             }
 
             updateNearWallState();
+            wasInsideFlowingWater = isInsideFlowingWater;
             wasWasInWater = wasInWater;
             wasInWater = isInsideWater;
             processBlocks();
@@ -420,6 +429,7 @@ public class MovementData implements Data {
         // Snapshot the previous two water states before processBlocks replaces
         // the current state for this packet. SimulationHandler uses these
         // packet-frame values for water drag and input acceleration.
+        wasInsideFlowingWater = isInsideFlowingWater;
         wasWasInWater = wasInWater;
         wasInWater = isInsideWater;
         processBlocks();
@@ -482,13 +492,18 @@ public class MovementData implements Data {
             For a production server, DO NOT use spigot's api. It's slow. (Especially for Blocks, Chunks, Materials)
              */
             final CollisionUtils.NearbyBlocksResult nearbyBlocksResult = CollisionUtils.getNearbyBlocks(
-                    getLocation(), getLastLocation(), async
+                    getLocation(), getLastLocation(), async, profile
             );
 //            final CollisionUtils.NearbyBlocksResult nearbyBlocksResult2 = CollisionUtils.getNearbyBlocks(
 //                    getLocation().clone().add(0, 1, 0),
 //                    async
 //            );
 
+            lastLastGroundContact = lastGroundContact;
+            lastLastNearbyBlocksResult = lastNearbyBlocksResult;
+            lastNearbyBlocksResult = this.nearbyBlocksResult;
+            lastGroundContact = this.nearbyBlocksResult != null
+                    && this.nearbyBlocksResult.hasGroundContact(profile.isBedrockPlayer() ? 0.01D : 0.001D);
             this.nearbyBlocksResult = nearbyBlocksResult;
 
             /*
@@ -814,7 +829,36 @@ public class MovementData implements Data {
                 && !isMaterialEqual(name, WATER_PLANT);
     }
 
+    /** Check the occupied volume, rather than the wider nearby-block scan. */
+    public boolean hasClimbableContact() {
+        if ((!nearClimbable && !climb) || location == null || location.getWorld() == null) return false;
+        PlayerBoxSize size = getPlayerBoxSize(profile.getPlayer());
+        double half = size.width * 0.5D;
+        for (int x = floor(location.getX() - half + 1.0E-7D); x <= floor(location.getX() + half - 1.0E-7D); x++) {
+            for (int z = floor(location.getZ() - half + 1.0E-7D); z <= floor(location.getZ() + half - 1.0E-7D); z++) {
+                for (int y = floor(location.getY() + 1.0E-7D); y <= floor(location.getY() + size.height - 1.0E-7D); y++) {
+                    Material material = ChunkCache.get().getBlock(location.getWorld(), x, y, z);
+                    if (material != null && (isMaterialEqual(material.name(), CLIMBABLE)
+                            || isMaterialEqual(material.name(), SCAFFOLDING))) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    public boolean hasHeadContact() {
+        return hasHeadContact(location);
+    }
+
+    public boolean hasHeadContact(CustomLocation at) {
+        return checkUnderBlock(at, 0.03D);
+    }
+
     private boolean checkUnderBlock(CustomLocation location) {
+        return checkUnderBlock(location, 0.30D);
+    }
+
+    private boolean checkUnderBlock(CustomLocation location, double overheadClearance) {
         if (location == null || location.getWorld() == null) {
             return false;
         }
@@ -838,7 +882,6 @@ public class MovementData implements Data {
         // Requiring its underside to be near the head excludes lateral wall blocks.
         double headTop = py + height;
         double headContactTolerance = 1.0E-3D;
-        double overheadClearance = 0.30D;
 
         double minX = px - 0.300001D;
         double maxX = px + 0.300001D;
@@ -853,13 +896,14 @@ public class MovementData implements Data {
         int bMinY = floor(headTop) - 2;
         int bMaxY = floor(headTop + overheadClearance);
 
-        ChunkCache chunkCache = ChunkCache.get();
         World world = location.getWorld();
 
         for (int x = bMinX; x <= bMaxX; x++) {
             for (int y = bMinY; y <= bMaxY; y++) {
                 for (int z = bMinZ; z <= bMaxZ; z++) {
-                    List<PEMaterials.CollisionBounds> bounds = chunkCache.getCollisionBounds(world, x, y, z);
+                    Material material = profile.getClientWorldTracker().getClientMaterial(x, y, z);
+                    List<PEMaterials.CollisionBounds> bounds = profile.getClientWorldTracker()
+                            .getCollisionBounds(world, x, y, z, material);
 
                     if (bounds == null || bounds.isEmpty()) {
                         continue;
@@ -923,11 +967,23 @@ public class MovementData implements Data {
 
     private boolean supportsEntityCollisionCheck() {
         try {
-            return !PacketEvents.getAPI().getServerManager().getVersion().isOlderThanOrEquals(ServerVersion.V_1_8)
-                    && !profile.getVersion().isOlderThanOrEquals(ClientVersion.V_1_8);
+            return !PacketEvents.getAPI().getServerManager().getVersion().isOlderThan(ServerVersion.V_1_8);
         } catch (Throwable ignored) {
             return false;
         }
+    }
+
+    /** Capture once per movement packet before either travel prediction runs. */
+    public void updateEntityPush() {
+        lastEntityPush = entityPush;
+        if (profile.getTeleportData().isTeleporting()) {
+            lastEntityPush = entityPush = CollisionProcessor.EntityPush.NONE;
+            return;
+        }
+        World world = location == null ? null : location.getWorld();
+        entityPush = supportsEntityCollisionCheck() && world != null
+                ? CollisionProcessor.getEntityPush(profile.getPlayer().getUniqueId(), world.getUID(), profile.getBoundingBox())
+                : CollisionProcessor.EntityPush.NONE;
     }
 
     private void processPlayerData() {
@@ -1017,14 +1073,8 @@ public class MovementData implements Data {
 
         double halfWidth = width * 0.5D;
 
-        return new BoundingBox(
-                (float) (x - halfWidth),
-                (float) y,
-                (float) (z - halfWidth),
-                (float) (x + halfWidth),
-                (float) (y + height),
-                (float) (z + halfWidth)
-        );
+        return new BoundingBox(x - halfWidth, y, z - halfWidth,
+                x + halfWidth, y + height, z + halfWidth);
     }
 
     private PlayerBoxSize getPlayerBoxSize(Player player) {
@@ -1420,7 +1470,8 @@ public class MovementData implements Data {
         return (profile.getVersion() != null && profile.getVersion().isNewerThan(ClientVersion.V_1_12_2)) || profile.isBedrockPlayer();
     }
 
-    private float waterEfficiency(ClientVersion version) {
+    public float getWaterEfficiency() {
+        ClientVersion version = profile.getVersion();
         if (version == null || version.isOlderThan(ClientVersion.V_1_8)) return 0.0F;
         if (version.isNewerThanOrEquals(ClientVersion.V_1_21)) {
             double value = ReflectionUtils.getAttributeValue(profile.getPlayer(), "WATER_MOVEMENT_EFFICIENCY", -1.0D);
@@ -1439,7 +1490,9 @@ public class MovementData implements Data {
         boolean modern = usesModernWater();
         boolean wet = isInsideWater;
         boolean supported = nearbyBlocksResult != null && (nearbyBlocksResult.hasExactGroundSupport()
-                || nearbyBlocksResult.hasLandingGroundSupport());
+                || nearbyBlocksResult.hasLandingGroundSupport()
+                || (!nearbyBlocksResult.hasUnresolvedCollisionShape() && !customInAir
+                    && customAirTicks == 0 && (onGround || serverGround)));
         if (profile.getTeleportData().isTeleporting()) {
             liquidData.reset();
             waterPredictionActive = false;
@@ -1455,7 +1508,7 @@ public class MovementData implements Data {
         if (waterPredictionActive) {
             double base = ReflectionUtils.getPlayerMovementSpeedWithoutSprint(profile.getPlayer());
             speed = (float) ((Double.isFinite(base) && base > 0.0D ? base : 0.1D) * (sprint ? 1.3D : 1.0D));
-            if (liquidData.inWater()) efficiency = waterEfficiency(version);
+            if (liquidData.inWater()) efficiency = getWaterEfficiency();
             jump = sprint && lastOnGround && !onGround && deltaY > 0.0D
                     && (Math.abs(deltaY - MoveUtils.getJumpMotion(profile)) < (profile.isBedrockPlayer() ? 0.025D : 1E-4D) || underblock || lastUnderblock);
             external = profile.getVelocityData().getExplosionVelocityTicks() <= 2 || nearPiston || isRiptiding;
@@ -1469,16 +1522,8 @@ public class MovementData implements Data {
                 efficiency, dolphinGraceTicks > 0, jump, external, threshold, waterPredictionActive);
         if (waterPredictionActive) {
             VelocityData velocity = profile.getVelocityData();
-            Vector hit = velocity.getVelocity();
-            double confirmedSpeed = velocity.getEntityVelocityTicks() <= 2 && hit != null
-                    ? Math.hypot(hit.getX(), hit.getZ()) : 0.0D;
-            // processBlocks checks the previous box before processPlayerData publishes this packet's box.
-            int pushers = collidingEntityCount;
-            if (supportsEntityCollisionCheck()) {
-                pushers = Math.max(pushers, CollisionProcessor.getCollidingEntityCount(
-                        profile.getPlayer(), profile.getBoundingBox()));
-            }
-            liquidData.applyImpulses(confirmedSpeed, pushers);
+            liquidData.applyImpulses(velocity.getSimulationVelocity(), velocity.isSimulationAdditive(), getPostElytraAdjustedLastDeltaX(),
+                    getPostElytraAdjustedLastDeltaZ(), lastEntityPush, entityPush);
         }
         expectedWaterDeltaXZ = liquidData.limit;
         waterMomentumBonus = liquidData.carry;

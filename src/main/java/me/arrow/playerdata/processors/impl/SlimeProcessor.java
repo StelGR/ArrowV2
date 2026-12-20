@@ -141,11 +141,17 @@ public class SlimeProcessor {
         SimulationResult simulation = simulateApexAndRise(maximumLaunch);
 
         session = new BounceSession(
+                incomingVelocity,
                 maximumLaunch,
                 simulation.predictedRise + 0.75D,
                 Math.min(MAX_APEX_TICKS, simulation.ticksToApex + 2),
                 Math.max(0.0D, firstRise)
         );
+    }
+
+    /** The incoming fall determines the slime launch velocity before collision clipping. */
+    public double getLaunchVelocity() {
+        return session == null ? 0.0D : session.launchVelocity;
     }
 
     private double getImpactDeltaY() {
@@ -297,16 +303,18 @@ public class SlimeProcessor {
     };
 
     private static final class BounceSession {
+        private final double launchVelocity;
         private final double maximumLaunchVelocity;
         private final double maximumRise;
         private int remainingTicks;
         private double accumulatedRise;
         private double expectedNextVelocity = Double.NaN;
 
-        private BounceSession(double maximumLaunchVelocity,
+        private BounceSession(double launchVelocity, double maximumLaunchVelocity,
                               double maximumRise,
                               int remainingTicks,
                               double accumulatedRise) {
+            this.launchVelocity = launchVelocity;
             this.maximumLaunchVelocity = maximumLaunchVelocity;
             this.maximumRise = maximumRise;
             this.remainingTicks = remainingTicks;

@@ -42,7 +42,7 @@ public class CollisionProcessor implements Processor {
     private static final Map<UUID, CacheEntry> CACHE = new ConcurrentHashMap<>();
     private static final Map<UUID, TaskUtils.CancellableTask> FOLIA_TASKS = new ConcurrentHashMap<>();
 
-    private static int tick;
+    private static volatile int tick;
 
     // Reflection for 1.13+ Bukkit getBoundingBox
     private static final Method ENTITY_GET_BOUNDING_BOX = findMethod(Entity.class, "getBoundingBox");
@@ -224,6 +224,57 @@ public class CollisionProcessor implements Processor {
     }
 
     /**
+     * Snapshot the horizontal push from entities intersecting this player box.
+     * Entity positions come from the server's cached scan, so packet handling
+     * never queries the world or reads live entities off the server thread.
+     */
+    public static EntityPush getEntityPush(UUID playerId, UUID worldId, BoundingBox playerBox) {
+        if (playerId == null || worldId == null || playerBox == null) return EntityPush.NONE;
+        CacheEntry entry = CACHE.get(playerId);
+        if (entry == null || !worldId.equals(entry.worldId)) return EntityPush.NONE;
+        int age = tick - entry.tick;
+        if (age < 0 || age > MAX_CACHE_AGE_TICKS) return EntityPush.NONE;
+
+        double playerX = (playerBox.minX + playerBox.maxX) * 0.5D;
+        double playerZ = (playerBox.minZ + playerBox.maxZ) * 0.5D;
+        double x = 0.0D, z = 0.0D;
+        int count = 0;
+        for (Box box : entry.boxes) {
+            if (!intersects(playerBox, box)) continue;
+            double dx = playerX - (box.minX + box.maxX) * 0.5D;
+            double dz = playerZ - (box.minZ + box.maxZ) * 0.5D;
+            double distance = Math.max(Math.abs(dx), Math.abs(dz));
+            if (distance < (double) 0.01F) continue;
+            // Vanilla scales by sqrt(max horizontal separation), then caps
+            // its reciprocal at one. Entity pushing has no vertical impulse.
+            double scale = (double) 0.05F / Math.sqrt(distance)
+                    * Math.min(1.0D, 1.0D / Math.sqrt(distance));
+            x += dx * scale;
+            z += dz * scale;
+            count++;
+        }
+        return count == 0 ? EntityPush.NONE : new EntityPush(x, z, count);
+    }
+
+    public static final class EntityPush {
+        public static final EntityPush NONE = new EntityPush(0.0D, 0.0D, 0);
+        public final double x, z;
+        public final int count;
+
+        private EntityPush(double x, double z, int count) {
+            this.x = x;
+            this.z = z;
+            this.count = count;
+        }
+
+        /** Maximum speed across the possible packet timings of a contact. */
+        public static double maxSpeed(double x, double z, EntityPush previous, EntityPush current) {
+            return Math.max(Math.hypot(x, z), Math.max(Math.hypot(x + previous.x, z + previous.z),
+                    Math.hypot(x + current.x, z + current.z)));
+        }
+    }
+
+    /**
      * Returns whether an entity is a collidable vanilla entity with a physical collision box.
      * Filters out non-collidable entities across all Minecraft versions:
      * - Dropped items (Item)
@@ -393,7 +444,7 @@ public class CollisionProcessor implements Processor {
         long profiler = Profiler.start();
         try {
             List<Box> boxes = scanNearbyEntityBoxes(player, playerId);
-            CACHE.put(playerId, new CacheEntry(tick, boxes));
+            CACHE.put(playerId, new CacheEntry(tick, player.getWorld().getUID(), boxes));
         } finally {
             Profiler.stop("CollisionProcessor (Scan)", profiler);
         }
@@ -1004,10 +1055,12 @@ public class CollisionProcessor implements Processor {
 
     private static class CacheEntry {
         int tick;
+        final UUID worldId;
         List<Box> boxes;
 
-        private CacheEntry(int tick, List<Box> boxes) {
+        private CacheEntry(int tick, UUID worldId, List<Box> boxes) {
             this.tick = tick;
+            this.worldId = worldId;
             this.boxes = boxes;
         }
     }

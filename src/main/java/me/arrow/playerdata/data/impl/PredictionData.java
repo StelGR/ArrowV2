@@ -252,7 +252,7 @@ public class PredictionData implements Data {
 
             handleRiptideTick();
 
-            sneakingTicks = profile.isSneaking() ? sneakingTicks + 1 : 0;
+            sneakingTicks = profile.getActionData().isSneaking() ? sneakingTicks + 1 : 0;
 
             usageTicks = (isUseItem() || isUseShield() || isUseSword()) ? usageTicks + 1 : 0;
 

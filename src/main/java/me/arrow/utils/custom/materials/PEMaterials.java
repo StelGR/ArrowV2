@@ -3,6 +3,7 @@ package me.arrow.utils.custom.materials;
 import com.github.retrooper.packetevents.protocol.player.ClientVersion;
 import com.github.retrooper.packetevents.protocol.world.states.WrappedBlockState;
 import com.github.retrooper.packetevents.protocol.world.states.type.StateType;
+import com.github.retrooper.packetevents.protocol.world.states.type.StateValue;
 import io.github.retrooper.packetevents.util.SpigotConversionUtil;
 import me.arrow.playerdata.cache.ChunkCache;
 import me.arrow.utils.TaskUtils;
@@ -404,6 +405,11 @@ public class PEMaterials {
         return result;
     }
 
+    // PacketEvents also reports a solid block containing water as a fluid.
+    private static boolean isFluidOnly(WrappedBlockState state) {
+        return state.isFluid() && !state.hasProperty(StateValue.WATERLOGGED);
+    }
+
     public static boolean hasCollision(WrappedBlockState state) {
         if (state == null) {
             return false;
@@ -412,7 +418,7 @@ public class PEMaterials {
         StateType type = state.getType();
         String name = stateName(type);
 
-        if (MaterialType.isMaterial(type.getName(), MaterialType.AIR) || state.isFluid() || isAirLike(name) || isFluidLike(name)) {
+        if (MaterialType.isMaterial(type.getName(), MaterialType.AIR) || isFluidOnly(state) || isAirLike(name) || isFluidLike(name)) {
             return false;
         }
 
@@ -748,6 +754,20 @@ public class PEMaterials {
         return null;
     }
 
+    static List<CollisionBounds> doorBoundsForFacing(String facing, boolean open, boolean right, int x, int y, int z) {
+        String[] directions = {"NORTH", "EAST", "SOUTH", "WEST"};
+        int direction = -1;
+        for (int i = 0; i < directions.length; i++) if (directions[i].equals(facing)) direction = i;
+        if (direction < 0) return null;
+        if (open) direction = (direction + (right ? 3 : 1)) & 3;
+        switch (direction) {
+            case 0: return Collections.singletonList(new CollisionBounds(x, y, z + 0.8125D, x + 1, y + 1, z + 1));
+            case 1: return Collections.singletonList(new CollisionBounds(x, y, z, x + 0.1875D, y + 1, z + 1));
+            case 2: return Collections.singletonList(new CollisionBounds(x, y, z, x + 1, y + 1, z + 0.1875D));
+            default: return Collections.singletonList(new CollisionBounds(x + 0.8125D, y, z, x + 1, y + 1, z + 1));
+        }
+    }
+
     public static List<CollisionBounds> doorBounds(int lowerData, int upperData, int x, int y, int z) {
         if (lowerData < 0 || (lowerData & 0x8) != 0) return null;
 
@@ -918,6 +938,73 @@ public class PEMaterials {
         if (name.contains("DAYLIGHT_DETECTOR")) return lowFullBounds(x, y, z, 0.375D);
         if (isEnchantingTableName(name)) return lowFullBounds(x, y, z, 0.75D);
         return null;
+    }
+
+    private static List<CollisionBounds> shelfMushroomBounds(WrappedBlockState state, int x, int y, int z) {
+        Integer ageValue = readIntegerState(state, "getAge");
+        String facing = readEnumState(state, "getFacing");
+        if (ageValue == null || facing == null) return null;
+        int age = Math.max(0, Math.min(1, ageValue));
+
+        // The 26.3 voxel shape is two joined columns. Age 0 is the smaller
+        // growth stage and age 1 is the larger one.
+        double width = (10.0D + 4.0D * age) / 16.0D;
+        double depth = (7.0D + 3.0D * age) / 16.0D;
+        double minX = (1.0D - width) * 0.5D;
+        double maxX = minX + width;
+        double minZ = (1.0D - depth) * 0.5D + (4.5D - 1.5D * age) / 16.0D;
+        double maxZ = minZ + depth;
+        double minY = (9.0D - age) / 16.0D;
+        double maxY = 11.0D / 16.0D;
+        List<CollisionBounds> boxes = new ArrayList<>(2);
+        addShelfBox(boxes, x, y, z, minX, minY, minZ, maxX, maxY, maxZ, facing);
+
+        width = (6.0D + 2.0D * age) / 16.0D;
+        depth = (4.0D + 2.0D * age) / 16.0D;
+        minX = (1.0D - width) * 0.5D;
+        maxX = minX + width;
+        minZ = (1.0D - depth) * 0.5D + (6.0D - age) / 16.0D;
+        maxZ = minZ + depth;
+        minY = (8.0D - 2.0D * age) / 16.0D;
+        maxY = (9.0D - age) / 16.0D;
+        addShelfBox(boxes, x, y, z, minX, minY, minZ, maxX, maxY, maxZ, facing);
+        return boxes;
+    }
+
+    private static void addShelfBox(List<CollisionBounds> boxes, int x, int y, int z,
+                                    double minX, double minY, double minZ,
+                                    double maxX, double maxY, double maxZ, String facing) {
+        double rotatedMinX, rotatedMaxX, rotatedMinZ, rotatedMaxZ;
+        switch (facing) {
+            case "EAST":
+                rotatedMinX = 1.0D - maxZ;
+                rotatedMaxX = 1.0D - minZ;
+                rotatedMinZ = minX;
+                rotatedMaxZ = maxX;
+                break;
+            case "SOUTH":
+                rotatedMinX = 1.0D - maxX;
+                rotatedMaxX = 1.0D - minX;
+                rotatedMinZ = 1.0D - maxZ;
+                rotatedMaxZ = 1.0D - minZ;
+                break;
+            case "WEST":
+                rotatedMinX = minZ;
+                rotatedMaxX = maxZ;
+                rotatedMinZ = 1.0D - maxX;
+                rotatedMaxZ = 1.0D - minX;
+                break;
+            case "NORTH":
+                rotatedMinX = minX;
+                rotatedMaxX = maxX;
+                rotatedMinZ = minZ;
+                rotatedMaxZ = maxZ;
+                break;
+            default:
+                return;
+        }
+        boxes.add(new CollisionBounds(x + rotatedMinX, y + minY, z + rotatedMinZ,
+                x + rotatedMaxX, y + maxY, z + rotatedMaxZ));
     }
 
     private static boolean hasExplicitLegacyCollisionShape(Material material) {
@@ -1116,6 +1203,15 @@ public class PEMaterials {
         }
 
         String name = material.name();
+        if (isBedName(name)) {
+            return bedBounds(x, y, z);
+        }
+        if (normalize(name).equals("HONEY_BLOCK")) return honeyBounds(x, y, z);
+        if (normalize(name).equals("SHELF_MUSHROOM")) {
+            // Its collision shape depends on the modern block state. Never
+            // substitute a full cube when that state has not arrived yet.
+            return null;
+        }
         if (name.equals("BREWING_STAND")) {
             // Modern servers can provide the real voxel shape from a live
             // block; material-only fallback must not invent a cuboid.
@@ -1240,7 +1336,7 @@ public class PEMaterials {
 
     /** State-aware form used by packet chunk data before it enters the global cache. */
     public static boolean requiresStatefulCollision(WrappedBlockState state) {
-        if (state == null || MaterialType.isMaterial(state.getType().getName(), MaterialType.AIR) || state.isFluid()) {
+        if (state == null || MaterialType.isMaterial(state.getType().getName(), MaterialType.AIR) || isFluidOnly(state)) {
             return false;
         }
 
@@ -1306,12 +1402,46 @@ public class PEMaterials {
             return toWorldBounds(x, y, z, exact);
         }
 
+        Material material = materialFromState(state.getType());
+        String stateBlockName = stateName(state);
+        if (normalize(stateBlockName).equals("SHELF_MUSHROOM")
+                || material != null && normalize(material.name()).equals("SHELF_MUSHROOM")) {
+            List<CollisionBounds> bounds = shelfMushroomBounds(state, x, y, z);
+            if (bounds != null) return bounds;
+        }
+
+        if (!LEGACY_SERVER && (isBedName(stateBlockName) || material != null && isBedName(material.name()))) {
+            String facing = readEnumState(state, "getFacing");
+            String part = readEnumState(state, "getPart");
+            List<CollisionBounds> bounds = bedBoundsForFacing(facing, "HEAD".equals(part), x, y, z);
+            if (part != null && bounds != null) return bounds;
+        }
+
+        if (!LEGACY_SERVER && (isStair(state) || material != null && isStair(material))) {
+            List<CollisionBounds> bounds = stairBoundsFromState(state, x, y, z);
+            if (bounds != null) return bounds;
+        }
+
+        if (isDoorName(stateBlockName)) {
+            Boolean open = readBooleanState(state, "isOpen", "getOpen");
+            String hinge = readEnumState(state, "getHinge");
+            String facing = readEnumState(state, "getFacing");
+            if (open != null && hinge != null && facing != null) {
+                return doorBoundsForFacing(facing, open, hinge.equals("RIGHT"), x, y, z);
+            }
+        }
+
+        // Modern connections are part of the packet, even before shape warmup.
+        if (!LEGACY_SERVER && state.hasProperty(StateValue.NORTH)) {
+            if (stateBlockName.endsWith("_FENCE")) return fenceBounds(state, x, y, z);
+            if (stateBlockName.endsWith("_WALL")) return wallBounds(state, world, x, y, z);
+        }
+
         if (!LEGACY_SERVER && world != null && requiresStatefulCollision(state)) {
             requestModernStateShape(state, world, x, y, z);
             return null;
         }
 
-        Material material = materialFromState(state.getType());
         List<CollisionBounds> knownBounds = knownLegacyBlockBounds(state, material, world, x, y, z);
         if (knownBounds != null) {
             return knownBounds;
@@ -1323,7 +1453,6 @@ public class PEMaterials {
         if (isChestName(material.name()) || isChestName(stateName(state))) {
             return chestBounds(x, y, z);
         }
-        String stateBlockName = stateName(state);
         if (isSkullName(material.name()) || isSkullName(stateName(state))) {
             return skullBounds(-1, x, y, z);
         }
@@ -1371,9 +1500,6 @@ public class PEMaterials {
         }
         if (isTrapdoorName(stateBlockName) || isTrapdoorName(name)) {
             return trapdoorBounds(state, -1, x, y, z);
-        }
-        if (isDoorName(stateBlockName) || isDoorName(name)) {
-            return null;
         }
         if (isAnvilName(stateBlockName) || isAnvilName(name)) {
             if (!LEGACY_SERVER) return null;
@@ -1991,48 +2117,104 @@ public class PEMaterials {
         return boxes;
     }
 
-    public static List<CollisionBounds> stairBounds(WrappedBlockState state, int x, int y, int z) {
-        List<CollisionBounds> boxes = new ArrayList<>(4);
-        boolean top = false;
-        String facing = "NORTH";
+    private static final int[] STAIR_DX = {0, 1, 0, -1};
+    private static final int[] STAIR_DZ = {-1, 0, 1, 0};
+    private static final int[] LEGACY_STAIR_FACING = {1, 3, 2, 0};
 
-        if (state != null) {
-            try {
-                String half = String.valueOf(state.getHalf());
-                top = "TOP".equalsIgnoreCase(half);
-            } catch (Throwable ignored) {}
-            try {
-                facing = String.valueOf(state.getFacing()).toUpperCase(Locale.ROOT);
-            } catch (Throwable ignored) {}
+    interface StairNeighbors {
+        // -1 is not a stair, -2 is unavailable.
+        int at(int dx, int dz);
+    }
+
+    static String legacyStairShape(int data, StairNeighbors neighbors) {
+        if (data < 0) return null;
+        int direction = LEGACY_STAIR_FACING[data & 3];
+        for (int end = 0; end < 2; end++) {
+            int offset = (direction + (end == 0 ? 0 : 2)) & 3;
+            int adjacent = neighbors.at(STAIR_DX[offset], STAIR_DZ[offset]);
+            if (adjacent == -2) return null;
+            if (adjacent < 0 || (adjacent & 4) != (data & 4)) continue;
+            int facing = LEGACY_STAIR_FACING[adjacent & 3];
+            if ((facing & 1) == (direction & 1)) continue;
+            int guard = (facing + (end == 0 ? 2 : 0)) & 3;
+            int side = neighbors.at(STAIR_DX[guard], STAIR_DZ[guard]);
+            if (side == -2) return null;
+            if (side >= 0 && (side & 4) == (data & 4)
+                    && LEGACY_STAIR_FACING[side & 3] == direction) continue;
+            boolean left = facing == ((direction + 3) & 3);
+            return (end == 0 ? "OUTER_" : "INNER_") + (left ? "LEFT" : "RIGHT");
         }
+        return "STRAIGHT";
+    }
 
-        double baseMinY = top ? y + 0.5D : y;
-        double baseMaxY = top ? y + 1.0D : y + 0.5D;
-        boxes.add(new CollisionBounds(x, baseMinY, z, x + 1.0D, baseMaxY, z + 1.0D));
+    public static List<CollisionBounds> legacyStairBounds(String world, int data, int x, int y, int z) {
+        if (data < 0) return null;
+        ChunkCache cache = ChunkCache.get();
+        String shape = legacyStairShape(data, (dx, dz) -> {
+            Material material = cache.getBlock(world, x + dx, y, z + dz);
+            if (material == null) return -2;
+            if (!isStair(material)) return -1;
+            int neighborData = cache.getLegacyBlockData(world, x + dx, y, z + dz);
+            return neighborData < 0 ? -2 : neighborData;
+        });
+        String[] facings = {"NORTH", "EAST", "SOUTH", "WEST"};
+        return shape == null ? null : stairBoundsForState(
+                facings[LEGACY_STAIR_FACING[data & 3]], (data & 4) != 0, shape, x, y, z);
+    }
 
-        double stepMinY = top ? y : y + 0.5D;
-        double stepMaxY = top ? y + 0.5D : y + 1.0D;
+    private static List<CollisionBounds> stairBoundsFromState(WrappedBlockState state, int x, int y, int z) {
+        String facing = readEnumState(state, "getFacing");
+        String half = readEnumState(state, "getHalf");
+        String shape = readEnumState(state, "getShape");
+        if (facing == null || half == null || shape == null) return null;
+        return stairBoundsForState(facing, half.equals("TOP"), shape, x, y, z);
+    }
 
-        switch (facing) {
-            case "EAST":
-                boxes.add(new CollisionBounds(x + 0.5D, stepMinY, z, x + 1.0D, stepMaxY, z + 1.0D));
-                break;
-            case "WEST":
-                boxes.add(new CollisionBounds(x, stepMinY, z, x + 0.5D, stepMaxY, z + 1.0D));
-                break;
-            case "SOUTH":
-                boxes.add(new CollisionBounds(x, stepMinY, z + 0.5D, x + 1.0D, stepMaxY, z + 1.0D));
-                break;
-            default:
-                boxes.add(new CollisionBounds(x, stepMinY, z, x + 1.0D, stepMaxY, z + 0.5D)); // NORTH
-                break;
+    // The upper or lower half is solid. The other half contains the stair
+    // tread, with one quarter added or removed for inner and outer corners.
+    static List<CollisionBounds> stairBoundsForState(String facing, boolean top, String shape, int x, int y, int z) {
+        String[] directions = {"NORTH", "EAST", "SOUTH", "WEST"};
+        int direction = -1;
+        for (int i = 0; i < 4; i++) if (directions[i].equals(facing)) direction = i;
+        if (direction < 0 || !("STRAIGHT".equals(shape) || "INNER_LEFT".equals(shape)
+                || "INNER_RIGHT".equals(shape) || "OUTER_LEFT".equals(shape) || "OUTER_RIGHT".equals(shape))) return null;
+
+        double low = top ? y : y + 0.5D, high = top ? y + 0.5D : y + 1.0D;
+        List<CollisionBounds> boxes = new ArrayList<>(3);
+        boxes.add(new CollisionBounds(x, top ? y + 0.5D : y, z, x + 1, top ? y + 1 : y + 0.5D, z + 1));
+        boolean outer = shape.startsWith("OUTER"), inner = shape.startsWith("INNER");
+        if (!outer) addStairHalf(boxes, direction, low, high, x, z);
+        if (outer || inner) {
+            int side = (direction + (shape.endsWith("LEFT") ? 3 : 1)) & 3;
+            int along = outer ? direction : (direction + 2) & 3;
+            double minX = x, maxX = x + 1, minZ = z, maxZ = z + 1;
+            for (int d : new int[]{along, side}) {
+                if (d == 0) maxZ = z + 0.5D;
+                if (d == 1) minX = x + 0.5D;
+                if (d == 2) minZ = z + 0.5D;
+                if (d == 3) maxX = x + 0.5D;
+            }
+            boxes.add(new CollisionBounds(minX, low, minZ, maxX, high, maxZ));
         }
-
         return boxes;
     }
 
-    public static WrappedBlockState fromBukkitBlockStrictlyForClient(Block block, ClientVersion clientVersion) {
-        return mapToClientStrictly(fromBukkitBlock(block), clientVersion);
+    private static void addStairHalf(List<CollisionBounds> boxes, int direction, double low, double high, int x, int z) {
+        switch (direction) {
+            case 0: boxes.add(new CollisionBounds(x, low, z, x + 1, high, z + 0.5D)); break;
+            case 1: boxes.add(new CollisionBounds(x + 0.5D, low, z, x + 1, high, z + 1)); break;
+            case 2: boxes.add(new CollisionBounds(x, low, z + 0.5D, x + 1, high, z + 1)); break;
+            default: boxes.add(new CollisionBounds(x, low, z, x + 0.5D, high, z + 1)); break;
+        }
+    }
+
+    public static List<CollisionBounds> stairBounds(WrappedBlockState state, int x, int y, int z) {
+        List<CollisionBounds> bounds = stairBoundsFromState(state, x, y, z);
+        if (bounds != null) return bounds;
+        // Pre-flattening states do not encode the stair corner.
+        if (state == null) return null;
+        String facing = readEnumState(state, "getFacing"), half = readEnumState(state, "getHalf");
+        return facing == null || half == null ? null : stairBoundsForState(facing, half.equals("TOP"), "STRAIGHT", x, y, z);
     }
 
     /**
@@ -2043,6 +2225,10 @@ public class PEMaterials {
     public static List<CollisionBounds> getCollisionBounds(Block block) {
         if (block == null) {
             return Collections.emptyList();
+        }
+
+        if (LEGACY_SERVER && isBedName(block.getType().name())) {
+            return bedBounds(block.getX(), block.getY(), block.getZ());
         }
 
         if (LEGACY_SERVER && hasExplicitLegacyCollisionShape(block.getType())) {
@@ -2276,6 +2462,10 @@ public class PEMaterials {
         }
 
         String name = normalize(material.name());
+        if (isBedName(name)) {
+            return bedBounds(x, y, z);
+        }
+        if (name.equals("HONEY_BLOCK")) return honeyBounds(x, y, z);
         if (isSnowLayerName(name) && legacyData >= 0) {
             // 1.8's collision AABB is one eighth below the visible snow height:
             // metadata 0-7 maps to a collision top of 0/8 through 7/8.
@@ -2733,6 +2923,7 @@ public class PEMaterials {
                 || name.endsWith("_CHAIN")
                 || name.endsWith("_CANDLE")
                 || name.endsWith("_BED")
+                || name.equals("SHELF_MUSHROOM")
                 || name.endsWith("_SKULL")
                 || name.endsWith("_HEAD")
                 || name.contains("PISTON_HEAD")
@@ -2787,6 +2978,57 @@ public class PEMaterials {
     private static boolean isPathName(String name) {
         return name != null
                 && (name.equals("DIRT_PATH") || name.equals("GRASS_PATH"));
+    }
+
+    public static boolean isBedName(String name) {
+        String normalized = normalize(name);
+        return normalized.endsWith("_BED") || normalized.equals("BED")
+                || normalized.equals("BED_BLOCK");
+    }
+
+    public static List<CollisionBounds> legacyBedBounds(int x, int y, int z) {
+        return lowFullBounds(x, y, z, 0.5625D);
+    }
+
+    private static List<CollisionBounds> bedBounds(int x, int y, int z) {
+        return LEGACY_SERVER ? legacyBedBounds(x, y, z) :
+                Collections.singletonList(new CollisionBounds(x, y + 0.1875D, z, x + 1, y + 0.5625D, z + 1));
+    }
+
+    static List<CollisionBounds> bedBoundsForFacing(String facing, boolean head, int x, int y, int z) {
+        if (facing == null) return null;
+        if (!head) {
+            switch (facing) {
+                case "NORTH": facing = "SOUTH"; break;
+                case "SOUTH": facing = "NORTH"; break;
+                case "EAST": facing = "WEST"; break;
+                case "WEST": facing = "EAST"; break;
+                default: return null;
+            }
+        }
+        double x0 = x, x1 = x + 1, z0 = z, z1 = z + 1;
+        switch (facing) {
+            case "NORTH": z1 = z + 0.1875D; break;
+            case "SOUTH": z0 = z + 0.8125D; break;
+            case "WEST": x1 = x + 0.1875D; break;
+            case "EAST": x0 = x + 0.8125D; break;
+            default: return null;
+        }
+        List<CollisionBounds> bounds = new ArrayList<>(3);
+        bounds.add(new CollisionBounds(x, y + 0.1875D, z, x + 1, y + 0.5625D, z + 1));
+        if (facing.equals("NORTH") || facing.equals("SOUTH")) {
+            bounds.add(new CollisionBounds(x0, y, z0, x + 0.1875D, y + 0.1875D, z1));
+            bounds.add(new CollisionBounds(x + 0.8125D, y, z0, x1, y + 0.1875D, z1));
+        } else {
+            bounds.add(new CollisionBounds(x0, y, z0, x1, y + 0.1875D, z + 0.1875D));
+            bounds.add(new CollisionBounds(x0, y, z + 0.8125D, x1, y + 0.1875D, z1));
+        }
+        return bounds;
+    }
+
+    private static List<CollisionBounds> honeyBounds(int x, int y, int z) {
+        return Collections.singletonList(new CollisionBounds(x + 0.0625D, y, z + 0.0625D,
+                x + 0.9375D, y + 0.9375D, z + 0.9375D));
     }
 
     private static boolean isDefinitelyNoCollisionName(String name) {

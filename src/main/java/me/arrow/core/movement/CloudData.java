@@ -126,6 +126,13 @@ public class CloudData {
             addGlobal(fields, "movingSlimeTicks", movementData.getMovingOnSlimeTicks());
             addGlobal(fields, "movingIceTicks", movementData.getMovingOnIceTicks());
             addGlobal(fields, "groundLimit", SpeedUtilities.computeGroundLimit(profile, MoveUtils.GROUND_BASE_SPEED));
+            double blockMovementLimit = profile.getSimulation().getBlockMovementLimit();
+            if (blockMovementLimit >= 0.0D) {
+                addGlobal(fields, "blockMovementLimit", blockMovementLimit);
+                double error = profile.getSimulation().getLowestMatch();
+                if (Double.isFinite(error) && error >= 0.0D && error < Double.MAX_VALUE)
+                    addGlobal(fields, "blockMovementError", error);
+            }
             addGlobal(fields, "forwardStrafe", forwardStrafe);
             addGlobal(fields, "inputDirectionSector", inputDirectionSector);
             boolean bedrock = profile.isBedrockPlayer();
@@ -251,7 +258,6 @@ public class CloudData {
         }
         {
 
-            addGlobal(fields, "foodLevel", profile.getPlayer().getFoodLevel());
 
         }
         {

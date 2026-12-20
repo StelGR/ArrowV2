@@ -2,6 +2,7 @@ package me.arrow.backend.bukkit.listener;
 
 import me.arrow.Arrow;
 import me.arrow.checks.impl.misc.interact.InteractB;
+import me.arrow.checks.impl.simulation.fullSim.Simulation;
 import me.arrow.checks.types.Check;
 import me.arrow.core.event.CoreEventProcessor;
 import me.arrow.enums.MsgType;
@@ -27,6 +28,8 @@ import org.bukkit.event.block.Action;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockExplodeEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
+import org.bukkit.event.block.BlockPistonExtendEvent;
+import org.bukkit.event.block.BlockPistonRetractEvent;
 import org.bukkit.event.entity.*;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
@@ -63,6 +66,26 @@ public class GeneralEventListener implements Listener {
     @EventHandler(priority = EventPriority.MONITOR)
     public void onTeleport(PlayerTeleportEvent event) {
         this.processEvent(event);
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onPistonExtend(BlockPistonExtendEvent event) {
+        recordPiston(event.getBlock(), event.getDirection(), event.getBlocks(), false);
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onPistonRetract(BlockPistonRetractEvent event) {
+        recordPiston(event.getBlock(), event.getDirection(), event.getBlocks(), true);
+    }
+
+    private void recordPiston(org.bukkit.block.Block block, org.bukkit.block.BlockFace direction,
+                              java.util.List<org.bukkit.block.Block> blocks, boolean retracting) {
+        if (Arrow.getInstance() == null || Arrow.getInstance().getProfileManager() == null) return;
+        for (Profile profile : Arrow.getInstance().getProfileManager().getProfileMap().values()) {
+            if (profile.getCheckHolder() == null) continue;
+            Simulation simulation = profile.getCheckHolder().getCheck(Simulation.class);
+            if (simulation != null) simulation.recordPiston(block, direction, blocks, retracting);
+        }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = false)

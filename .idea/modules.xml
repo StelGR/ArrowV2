@@ -3,8 +3,8 @@
   <component name="ProjectModuleManager">
     <modules>
       <module fileurl="file://$PROJECT_DIR$/.idea/ArrowV2.iml" filepath="$PROJECT_DIR$/.idea/ArrowV2.iml" />
-      <module fileurl="file://$PROJECT_DIR$/.idea/modules/915952115/ArrowV2Fabric.main.iml" filepath="$PROJECT_DIR$/.idea/modules/915952115/ArrowV2Fabric.main.iml" />
-      <module fileurl="file://$PROJECT_DIR$/.idea/modules/915952115/ArrowV2Fabric.test.iml" filepath="$PROJECT_DIR$/.idea/modules/915952115/ArrowV2Fabric.test.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/modules/ArrowV2Fabric.main.iml" filepath="$PROJECT_DIR$/.idea/modules/ArrowV2Fabric.main.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/modules/ArrowV2Fabric.test.iml" filepath="$PROJECT_DIR$/.idea/modules/ArrowV2Fabric.test.iml" />
     </modules>
   </component>
 </project>

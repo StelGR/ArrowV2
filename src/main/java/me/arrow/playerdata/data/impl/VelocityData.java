@@ -36,6 +36,8 @@ public class VelocityData implements Data {
     private Vector pendingEntityVelocity = new Vector();
     private Vector tickedVelocity = null;
     private Vector pendingTickedVelocity = null;
+    private Vector pendingSimulationVelocity, simulationVelocity;
+    private boolean pendingSimulationAdditive, simulationAdditive;
 
     private Vector explosionKnockbackPacket = new Vector();
     private Vector explosionKnockback = new Vector();
@@ -92,6 +94,10 @@ public class VelocityData implements Data {
 
             this.tickedVelocity = this.pendingTickedVelocity;
             this.pendingTickedVelocity = null;
+            this.simulationVelocity = this.pendingSimulationVelocity;
+            this.simulationAdditive = this.pendingSimulationAdditive;
+            this.pendingSimulationVelocity = null;
+            this.pendingSimulationAdditive = false;
 
             //profile.getSimulation().simulateMovement(getVelocity().getX(), getVelocity().getZ(), true);
 
@@ -239,6 +245,8 @@ public class VelocityData implements Data {
 
         if (wrappedData.getAction() == Actions.VELOCITY) {
             this.pendingTickedVelocity = copy(vector);
+            this.pendingSimulationVelocity = copy(vector);
+            this.pendingSimulationAdditive = false;
             setVelocityTicks(0);
             setEntityVelocityTicks(0);
 
@@ -273,6 +281,12 @@ public class VelocityData implements Data {
 
         } else if (wrappedData.getAction() == Actions.EXPLOSION) {
             this.pendingTickedVelocity = copy(vector);
+            if (this.pendingSimulationVelocity == null) {
+                this.pendingSimulationVelocity = copy(vector);
+                this.pendingSimulationAdditive = true;
+            } else {
+                this.pendingSimulationVelocity.add(vector);
+            }
             setVelocityTicks(0);
             boolean stackedBeforeMovement = getExplosionVelocityTicks() == 0;
             setExplosionVelocityTicks(0);
@@ -457,6 +471,10 @@ public class VelocityData implements Data {
 
     public Vector getTickedVelocity() {
         return tickedVelocity != null ? copy(tickedVelocity) : null;
+    }
+
+    public Vector getSimulationVelocity() {
+        return simulationVelocity != null ? copy(simulationVelocity) : null;
     }
 
     private static Vector copy(Vector vector) {

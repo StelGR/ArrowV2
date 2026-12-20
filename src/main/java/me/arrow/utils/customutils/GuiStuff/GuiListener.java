@@ -4,6 +4,7 @@ import me.arrow.Arrow;
 import me.arrow.checks.types.Check;
 import me.arrow.enums.Permissions;
 import me.arrow.files.Config;
+import me.arrow.movement.engine.MovementEngineManager;
 import me.arrow.managers.profile.Profile;
 import me.arrow.managers.themes.Theme;
 import me.arrow.managers.themes.ThemeManager;
@@ -114,6 +115,15 @@ public class GuiListener implements Listener {
 
         if (rawSlot == 11) {
             openFor(player, () -> Arrow.getGuiManager().openChecksGUI(player));
+            return;
+        }
+
+        if (rawSlot == 13 && event.getClick() == ClickType.LEFT
+                && player.hasPermission(Permissions.ADMIN.getPermission())) {
+            boolean enabled = MovementEngineManager.toggleCloudMovement();
+            player.sendMessage(translate(enabled ? "&aCloud movement enabled for this session."
+                    : "&cCloud movement disabled. Local simulation is active."));
+            openFor(player, () -> Arrow.getGuiManager().openArrowGUI(player));
             return;
         }
 
@@ -295,10 +305,6 @@ public class GuiListener implements Listener {
 
             case 14:
                 openFor(player, () -> Arrow.getGuiManager().openArrowCheckGUI(player, "Inventory", "Inventory"));
-                break;
-
-            case 16:
-                openFor(player, () -> Arrow.getGuiManager().openArrowCheckGUI(player, "NoSlow", "No Slowdown"));
                 break;
 
             case 28:
@@ -483,8 +489,6 @@ public class GuiListener implements Listener {
             checkType = "Fly";
         } else if ("Interact".equalsIgnoreCase(uiName)) {
             checkType = "Interact";
-        } else if ("No Slowdown".equalsIgnoreCase(uiName)) {
-            checkType = "NoSlow";
         } else if ("Aim Assist".equalsIgnoreCase(uiName)) {
             checkType = "Aim";
         } else if ("Badpackets".equalsIgnoreCase(uiName)) {

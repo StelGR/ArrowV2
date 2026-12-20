@@ -14,6 +14,7 @@ import me.arrow.core.check.CheckType;
 import me.arrow.checks.impl.misc.timer.*;
 import me.arrow.checks.impl.movement.ground.GroundC;
 import me.arrow.checks.impl.simulation.*;
+import me.arrow.checks.impl.simulation.fullSim.Simulation;
 import me.arrow.files.Config;
 import me.arrow.files.commentedfiles.CommentedFileConfiguration;
 import me.arrow.managers.profile.Profile;
@@ -109,6 +110,7 @@ public abstract class AbstractCheck {
         if (this.development) return;
 
         if (MovementEngineManager.isSimulationModeEnabled() && !(this instanceof Movement
+                || this instanceof Simulation
                 || this instanceof Combat
                 || this instanceof World
                 || this instanceof GroundC
