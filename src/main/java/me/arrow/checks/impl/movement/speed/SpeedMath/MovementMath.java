@@ -5,6 +5,10 @@ import lombok.Getter;
 import lombok.Setter;
 import me.arrow.managers.profile.Profile;
 import me.arrow.checks.impl.simulation.fullSim.StuckMotion;
+import me.arrow.checks.impl.simulation.fullSim.PistonMotion;
+import me.arrow.checks.impl.simulation.fullSim.AirStrafeEvidence;
+import me.arrow.playerdata.data.impl.LiquidData;
+import me.arrow.playerdata.data.impl.VelocityData;
 import me.arrow.checks.impl.movement.fly.GravityUtility;
 import me.arrow.playerdata.data.impl.PotionData;
 import me.arrow.playerdata.cache.ChunkCache;
@@ -39,6 +43,17 @@ import java.util.ArrayList;
  */
 public class MovementMath {
     private final Profile profile;
+    private final AirStrafeEvidence airStrafe = new AirStrafeEvidence();
+    @Getter private boolean preciseStrafe, overspeed;
+    private boolean evidenceAirSample;
+    public void resetAirEvidence() { airStrafe.reset(); }
+    public void skipAirEvidence() { airStrafe.skip(); }
+    public double getEvidenceStrafeMean() { return evidenceAirSample ? airStrafe.getLastMean() : lastStrafeMean; }
+    private boolean wasRiptiding;
+    private int riptideWindow;
+    private double riptideX, riptideY, riptideZ, previousGeyser;
+    @Getter private double geyserLimit;
+
     @Getter
     private final StuckMotion stuckMotion = new StuckMotion();
 
@@ -157,6 +172,271 @@ public class MovementMath {
     @Getter
     private double lastStrafeMean;
 
+
+    public void resetExternalMotion() {
+        geyserLimit = previousGeyser = 0.0D;
+        wasRiptiding = false;
+        riptideWindow = 0;
+    }
+
+    public boolean updateExternalMotion(boolean hasPosition) {
+        previousGeyser = geyserLimit;
+        geyserLimit = profile.getGeysersTracker().getLaunchLimit();
+        updateRiptide();
+        boolean active = riptideWindow > 0;
+        if (hasPosition && active) riptideWindow--;
+        return active;
+    }
+
+    public void sampleMovementEvidence(MovementData data, PistonMotion.Push push, int omittedPositions,
+                                       boolean riptideActive, int previousBubble, int sprintEdgeAirTicks) {
+        boolean hasPosition = data.isPacketMoving(), bedrock = profile.isBedrockPlayer();
+        boolean collisionDataKnown = this.collisionDataKnown;
+        StuckMotion stuck = stuckMotion;
+        double horizontalScale = stuck.horizontalScale();
+        double actualX = data.getPostElytraAdjustedDeltaX(), actualZ = data.getPostElytraAdjustedDeltaZ();
+        double actualXZ = Math.hypot(actualX, actualZ);
+        double horizontalError = collisionDataKnown ? lowestMatch : 0.0D;
+        double horizontalTolerance = horizontalTolerance(data, bedrock, horizontalScale, sprintEdgeAirTicks);
+        preciseStrafe = false;
+        boolean measurable = push == null && collisionDataKnown && canMeasureStrafe(data, hasPosition, omittedPositions, bedrock,
+                riptideActive, horizontalScale, previousBubble);
+        boolean dry = measurable && !data.isInsideWater() && !data.isWasInWater()
+                && !data.getLiquidData().active() && !data.hasClimbableContact()
+                && profile.getVelocityData().getSimulationVelocity() == null && !stuck.resetCarry();
+        overspeed = dry && sprintEdgeAirTicks == 0 && airStrafe.sampleSpeed(actualXZ, getMaxSpeed());
+        measurable &= data.isLastGroundContact() == data.isLastLastGroundContact();
+        boolean airSample = dry && measurable && !data.isOnGround() && !data.isLastOnGround() && !data.isLastLastOnGround();
+        evidenceAirSample = airSample;
+        if (airSample) {
+            resetStrafePrecision();
+            preciseStrafe = airStrafe.sampleAcceleration(actualXZ, data.getAccelXZ(), horizontalError,
+                    horizontalTolerance, profile.getRotationData().getDeltaYaw(), profile.getRotationData().getLastDeltaYaw())
+                    || airStrafe.sample(actualX, actualZ, outputX, outputZ);
+        } else {
+            skipAirEvidence();
+            if (measurable && !isPartialInput() && data.isOnGround()) {
+                preciseStrafe = sampleStrafe(actualX, actualZ, getOutputX(), getOutputZ());
+            } else resetStrafePrecision();
+        }
+    }
+
+    private boolean canMeasureStrafe(MovementData data, boolean hasPosition, int omitted, boolean bedrock,
+                                     boolean riptide, double scale, int previousBubble) {
+        VelocityData velocity = profile.getVelocityData();
+        return hasPosition && omitted == 0 && !bedrock && !riptide && scale == 1.0D
+                && previousBubble == 0 && geyserLimit == 0.0D
+                && !data.isNearWall() && !data.isUnderblock() && !data.isNearStepMaterial()
+                && !data.isNearContact() && !data.isColliding() && data.getSinceCollideTicks() > 5
+                && data.getEntityPush().count == 0 && data.getLastEntityPush().count == 0
+                && !data.isNearPiston() && !data.isNearWebs() && !data.isNearBubble()
+                && !data.isInsideFlowingWater() && !profile.isSwimming()
+                && !data.isOnSlime() && !data.isOnHoney() && !data.isOnSoulSand()
+                && !data.isNearPowderSnow() && data.getLastFrictionFactorUpdateTicks() > 5
+                && profile.getActionData().isSprinting() == profile.getActionData().isLastSprinting()
+                && profile.getActionData().isLastSprinting() == profile.getActionData().isLastLastSprinting()
+                && profile.getCombatData().getAttackedTicks() > 5
+                && velocity.getEntityVelocityTicks() > 20 && velocity.getExplosionVelocityTicks() > 20
+                && !profile.getPotionData().isHasLevitation()
+                && (!data.isWaterPredictionActive() || (data.isInsideWater()
+                    && data.isWasInWater() && data.isWasWasInWater()));
+    }
+
+    public static final class HorizontalPrediction {
+        public final double predictedXZ, error;
+        HorizontalPrediction(double predictedXZ, double error) {
+            this.predictedXZ = predictedXZ;
+            this.error = error;
+        }
+    }
+
+    public HorizontalPrediction adjustHorizontal(MovementData data, PistonMotion.Push push,
+                                                 boolean riptideActive, double actualXZ) {
+        StuckMotion stuck = stuckMotion;
+        boolean bedrock = profile.isBedrockPlayer();
+        double horizontalScale = stuck.horizontalScale();
+        double predictedX = outputX, predictedZ = outputZ;
+        double actualX = data.getPostElytraAdjustedDeltaX(), actualZ = data.getPostElytraAdjustedDeltaZ();
+        double predictedXZ = collisionDataKnown ? outputXZ : actualXZ;
+        double horizontalError = collisionDataKnown ? lowestMatch : 0.0D;
+        // LiquidData tracks carried momentum across water entry and exit.
+        double lavaLimit = data.getLiquidData().lavaHorizontalLimit();
+        if (!stuck.stuck() && !stuck.resetCarry() && lavaLimit >= 0.0D) {
+            predictedXZ = lavaLimit;
+            horizontalError = Math.max(0.0D, actualXZ - predictedXZ);
+        } else if (!stuck.stuck() && !stuck.resetCarry() && data.isWaterPredictionActive() && data.getExpectedWaterDeltaXZ() > 0.0D) {
+            double waterLimit = data.getExpectedWaterDeltaXZ();
+            double waterError = Math.max(0.0D, actualXZ - waterLimit);
+            if (canCheckWaterDirection(data, bedrock, riptideActive)) {
+                horizontalError = Math.max(horizontalError, waterError);
+            } else {
+                predictedXZ = waterLimit;
+                horizontalError = waterError;
+            }
+        }
+        if (push != null) {
+            double inputLimit = Math.abs(f5) * horizontalScale;
+            double px = PistonMotion.horizontalAxis(predictedX, actualX, push.x, push.slime, inputLimit);
+            double pz = PistonMotion.horizontalAxis(predictedZ, actualZ, push.z, push.slime, inputLimit);
+            double error = Math.hypot(actualX - px, actualZ - pz);
+            if (error < horizontalError) {
+                horizontalError = error;
+                predictedXZ = Math.hypot(px, pz);
+            }
+        }
+        if (riptideActive) {
+            double rx = ((stuck.resetCarry() ? 0.0D : data.getLastDeltaX() * 0.91D) + riptideX) * horizontalScale;
+            double rz = ((stuck.resetCarry() ? 0.0D : data.getLastDeltaZ() * 0.91D) + riptideZ) * horizontalScale;
+            double error = Math.max(0.0D, Math.hypot(actualX - rx, actualZ - rz) - 0.13D * horizontalScale);
+            if (error < horizontalError) {
+                horizontalError = error;
+                predictedXZ = Math.hypot(rx, rz);
+            }
+        }
+
+        return new HorizontalPrediction(predictedXZ, horizontalError);
+    }
+
+    public static final class VerticalPrediction {
+        public final double predictedY, tolerance;
+        public final boolean slimeLaunch;
+        VerticalPrediction(double predictedY, double tolerance, boolean slimeLaunch) {
+            this.predictedY = predictedY;
+            this.tolerance = tolerance;
+            this.slimeLaunch = slimeLaunch;
+        }
+    }
+
+    public VerticalPrediction adjustVertical(MovementData data, double ordinaryPrediction, boolean ordinaryVertical,
+                                             boolean checkVertical, double actualY, PistonMotion.Push push,
+                                             boolean riptideActive, double verticalTolerance) {
+        StuckMotion stuck = stuckMotion;
+        double verticalScale = stuck.verticalScale();
+        boolean bedrock = profile.isBedrockPlayer();
+        double predictedY = 0.0D;
+        boolean slimeLaunch = ordinaryVertical && PistonMotion.launches(push, actualY);
+        if (slimeLaunch) launchVertical(push.y);
+        if (checkVertical) {
+            if (ordinaryVertical) {
+                predictedY = ordinaryPrediction;
+            } else if (data.getLiquidData().active()) {
+                LiquidData liquid = data.getLiquidData();
+                predictedY = liquid.prediction;
+                verticalTolerance = Math.max(verticalTolerance, liquid.tolerance);
+                predictedY *= verticalScale;
+            } else {
+                predictedY = predictStuckVertical(data, actualY, stuck.resetCarry() ? 0.0D : data.getLastDeltaY(),
+                        verticalScale, stuck.web());
+            }
+            double baseY = predictedY;
+            if (bedrock && data.getLocation() != null) {
+                verticalTolerance += Math.min(0.05D,
+                        2.0D * Math.ulp((float) data.getLocation().getY()));
+            }
+            if (push != null && push.y != 0) {
+                double displaced = PistonMotion.axis(predictedY, actualY, push.y, push.slime);
+                if (Math.abs(actualY - displaced) < Math.abs(actualY - predictedY)) predictedY = displaced;
+            }
+            if (riptideActive) {
+                double launched = ((stuck.resetCarry() ? 0.0D : data.getLastDeltaY()) + riptideY) * verticalScale;
+                if (Math.abs(actualY - launched) < Math.abs(actualY - predictedY)) predictedY = launched;
+                launched = baseY + riptideY * verticalScale;
+                if (Math.abs(actualY - launched) < Math.abs(actualY - predictedY)) predictedY = launched;
+            }
+            Vector velocity = profile.getVelocityData().getSimulationVelocity();
+            if (velocity != null) {
+                double launched = (profile.getVelocityData().isSimulationAdditive() ? baseY : 0.0D)
+                        + velocity.getY() * verticalScale;
+                if (Math.abs(actualY - launched) < Math.abs(actualY - predictedY)) predictedY = launched;
+            }
+            double limit = Math.max(previousGeyser, geyserLimit);
+            if (limit > 0.0D && predictedY < limit) {
+                double boosted = predictedY + 0.20000000298023224D;
+                if (Math.abs(actualY - boosted) < Math.abs(actualY - predictedY)) predictedY = boosted;
+            }
+            // A slime collision may clip the first upward displacement.
+            // Subsequent frames use the ordinary gravity step from the observed rise.
+            if (profile.isBouncingOnSlime() && data.getLastDeltaY() <= 0.0D && actualY > 0.0D) {
+                double launch = data.getSlimeProcessor().getLaunchVelocity();
+                if (launch > 0.0D && actualY <= launch + 0.03D) predictedY = actualY;
+            }
+        }
+        return new VerticalPrediction(predictedY, verticalTolerance, slimeLaunch);
+    }
+
+    private boolean canCheckWaterDirection(MovementData data, boolean bedrock, boolean riptide) {
+        return !bedrock && !riptide && data.isInsideWater() && data.isWasInWater() && data.isWasWasInWater()
+                && !data.isInsideFlowingWater() && !data.isWasInsideFlowingWater() && !profile.isSwimming()
+                && !data.isNearWall() && !data.isUnderblock() && !data.isNearStepMaterial()
+                && data.isLastGroundContact() == data.isLastLastGroundContact()
+                && profile.getActionData().isSprinting() == profile.getActionData().isLastSprinting()
+                && profile.getActionData().isLastSprinting() == profile.getActionData().isLastLastSprinting();
+    }
+
+    private void updateRiptide() {
+        boolean riptiding = profile.getPredictionData().isRiptiding();
+        if (riptiding && !wasRiptiding) {
+            int level = profile.getPredictionData().riptideLevel();
+            if (level > 0) {
+                double yaw = Math.toRadians(profile.getRotationData().getYaw());
+                double pitch = Math.toRadians(profile.getRotationData().getPitch());
+                double strength = 3.0D * (1.0D + level) / 4.0D;
+                riptideX = -Math.sin(yaw) * Math.cos(pitch) * strength;
+                riptideY = -Math.sin(pitch) * strength;
+                riptideZ = Math.cos(yaw) * Math.cos(pitch) * strength;
+                riptideWindow = 3;
+            }
+        }
+        wasRiptiding = riptiding;
+    }
+
+    private double predictStuckVertical(MovementData data, double actualY, double previous,
+                                   double scale, boolean web) {
+        MovementMath model = profile.getSimulation();
+        double predicted = model.nextVertical(previous) * scale;
+        if (web) {
+            predicted = model.clipVertical(predicted);
+            // The broad collision scan can be incomplete even when the previous
+            // footprint has a known floor. Y resolves before horizontal travel.
+            if (data.getLastLocation() != null && data.getLastNearbyBlocksResult() != null) {
+                predicted = StuckMotion.clipToSupport(predicted, data.getLastLocation().getY(),
+                        data.getLastNearbyBlocksResult().getGroundContactY());
+            }
+        }
+
+        // A jump is applied before the web multiplier and collision clipping.
+        // Compare both legal inputs from the same supported starting position.
+        boolean supported = data.isLastGroundContact()
+                || collisionSupport(data.getLastNearbyBlocksResult());
+        if (supported) {
+            double jump = GravityUtility.getExpectedJumpMotion(profile) * scale;
+            if (web) jump = model.clipVertical(jump);
+            if (Math.abs(actualY - jump) < Math.abs(actualY - predicted)) predicted = jump;
+        }
+        return predicted;
+    }
+
+    public double horizontalTolerance(MovementData data, boolean bedrock, double scale, int sprintEdgeAirTicks) {
+        double tolerance = 0.003D;
+        if (bedrock) tolerance += 0.015D;
+        if (data.getMovingTicks() <= 3) tolerance += 0.015D;
+        if (!data.isOnGround() && data.isLastOnGround() && data.getClientAirTicks() <= 2) tolerance += 0.04D;
+        if (data.isUnderblock()) tolerance += 0.003D;
+        if (data.isNearWall() || data.isNearContact()) tolerance += 0.02D;
+        if (data.getEntityPush().count > 0 || data.getLastEntityPush().count > 0) tolerance += 0.003D;
+        if (data.getSinceSlimeTicks() <= 3) tolerance += 0.05D;
+        if (data.getSinceNearWaterTicks() <= 4 && !data.getLiquidData().active()) tolerance += 0.005D;
+        int ghostTicks = Math.min(profile.getBlockProcessor().getLastGhostLiquidWebTick(),
+                profile.getBlockProcessor().getLastPendingPhysicsPlaceTick());
+        if (ghostTicks < 10 + profile.getConnectionData().getClientTickTrans() * 4) tolerance += 0.1D;
+        if (data.getLastFrictionFactorUpdateTicks() <= profile.getConnectionData().getClientTickTrans() + 1) {
+            tolerance += 0.015D;
+        }
+        if (sprintEdgeAirTicks > 0 && !data.isOnGround()
+                && (profile.getActionData().isSprinting() || profile.getActionData().isLastSprinting())) tolerance += 0.012D / scale;
+        return tolerance * scale + data.getHorizontalRounding();
+    }
+
     public void resetVertical() {
         verticalInitialized = verticalSupported = false;
         lastStep = lastLastStep = false;
@@ -198,7 +478,15 @@ public class MovementMath {
         }
         double gravity = gravityFor(dy);
         double prediction = (dy - gravity) * drag;
-        return Math.abs(prediction) < 0.003D ? 0.0D : prediction;
+        ClientVersion version = profile.getVersion();
+        boolean legacy = !profile.isBedrockPlayer() && version != null && version.isOlderThanOrEquals(ClientVersion.V_1_8);
+        return snapVerticalVelocity(prediction, legacy);
+    }
+
+    // Legacy clients zero small motion components before travel. In particular,
+    // a ~0.003016 apex velocity becomes zero on 1.8.
+    static double snapVerticalVelocity(double velocity, boolean legacy) {
+        return Math.abs(velocity) < (legacy ? 0.005D : 0.003D) ? 0.0D : velocity;
     }
 
     private double gravityFor(double dy) {
@@ -795,20 +1083,36 @@ public class MovementMath {
         }
         scenarioAmount = 0;
 
+        // A descending partial block can leave the packet's ground flag and
+        // the sampled collision footprint on opposite sides of the step.
+        boolean stairAlternative = !test && descendingStepAlternative(movementData.isNearStepMaterial(),
+                movementData.getDeltaY(), stepHeight(), movementData.isLastOnGround(),
+                movementData.isLastGroundContact(), movementData.isLastLastOnGround(),
+                movementData.isLastLastGroundContact());
         mainLoop:
         for (float[] floats : KEY_COMBOS) {
             for (boolean attack : BOOLEANS_REVERSED) {
                 for (boolean sprint : BOOLEANS_REVERSED) {
                     if (!bruteforceSprint && !test && sprint != actionData.isSprinting()) continue;
-                    if (processScenario(floats, attack, sprint, kbX, kbZ, test,
-                            friction, lastTickFriction, airDrag, attributes, velocity, additiveVelocity, sprintAllowed, onGround, yaw, modernMovement,
-                            baseSpeed, sneakScale, depthStrider, bedrock, resetCarry, horizontalScale, jumpPossible,
-                            blockSpeed, climb, honeyScale, collision, blockLimitEligible)) {
-                        break mainLoop;
+                    for (int alternative = 0; alternative <= (stairAlternative ? 1 : 0); alternative++) {
+                        if (processScenario(floats, attack, sprint, kbX, kbZ, test,
+                                friction, lastTickFriction, airDrag, attributes, velocity, additiveVelocity, sprintAllowed,
+                                onGround || (alternative != 0 && movementData.isLastOnGround()), yaw, modernMovement,
+                                baseSpeed, sneakScale, depthStrider, bedrock, resetCarry, horizontalScale, jumpPossible,
+                                blockSpeed, climb, honeyScale, collision, blockLimitEligible, alternative != 0)) {
+                            break mainLoop;
+                        }
                     }
                 }
             }
         }
+    }
+
+    static boolean descendingStepAlternative(boolean nearStep, double dy, double height,
+                                             boolean lastPacketGround, boolean lastContact,
+                                             boolean priorPacketGround, boolean priorContact) {
+        return nearStep && dy < 0.0D && dy >= -height
+                && ((priorPacketGround && !priorContact) || (lastPacketGround && !lastContact));
     }
 
     private boolean processScenario(float[] floats, boolean attack, boolean sprint,
@@ -818,7 +1122,7 @@ public class MovementMath {
                                     boolean modernMovement, double baseSpeed, float sneakScale,
                                     float depthStrider, boolean bedrock, boolean resetCarry, double horizontalScale, boolean jumpPossible,
                                     float blockSpeed, int climb, double honeyScale,
-                                    CollisionContext collision, boolean blockLimitEligible) {
+                                    CollisionContext collision, boolean blockLimitEligible, boolean stairAlternative) {
         // A sustained land sprint needs forward input. Forward plus strafe
         // remains legal, as does swimming with a different input model.
         if (!sprintAllowed) sprint = false;
@@ -881,7 +1185,8 @@ public class MovementMath {
 
                 if (!movementData.isWasWasInWater()) {
                     boolean wasWasOnBoat = movementData.isLastLastOnBoat() || movementData.getSinceOnBoatTicks() <= 2;
-                    boolean lastLastGround = movementData.isLastLastGroundContact() || lastLastStep || wasWasOnBoat;
+                    boolean lastLastGround = movementData.isLastLastGroundContact() || lastLastStep || wasWasOnBoat
+                            || (stairAlternative && movementData.isLastLastOnGround());
                     float drag = lastLastGround ? lastTickFriction * 0.91F : 0.91F;
                     if (attributes) drag = modifiedFactor(drag, airDrag);
                     lastDX *= drag;
@@ -997,49 +1302,55 @@ public class MovementMath {
                     blockMovementLimit = Math.max(blockMovementLimit, limit);
                 }
 
-                // Bedrock controllers can supply analog directions and magnitudes.
-                // Compare against the reachable input disk around the carried motion.
-                if (bedrock && !test) {
-                    double radius = Math.hypot(inputX, inputZ);
-                    double towardX = movementData.getDeltaX() / horizontalScale - lastDX;
-                    double towardZ = movementData.getDeltaZ() / horizontalScale - lastDZ;
-                    double distance = Math.hypot(towardX, towardZ);
-                    double scale = distance > radius && distance > 0.0D ? radius / distance : 1.0D;
-                    inputX = towardX * scale;
-                    inputZ = towardZ * scale;
-                } else if (!test) {
-                    // Permit shorter input along a legal key direction
-                    // without granting extra acceleration or new directions.
-                    double scale = inputScale(movementData.getDeltaX() / horizontalScale - lastDX,
-                            movementData.getDeltaZ() / horizontalScale - lastDZ, inputX, inputZ);
-                    inputX *= scale;
-                    inputZ *= scale;
-                }
-                boolean partial = Math.hypot(inputX, inputZ) + 1.0E-9D < Math.abs(f5) * 0.98D;
-                lastDX += inputX;
-                lastDZ += inputZ;
-                if (climb != 0) {
-                    lastDX = Math.max(-0.15F, Math.min(0.15F, lastDX));
-                    lastDZ = Math.max(-0.15F, Math.min(0.15F, lastDZ));
-                }
+                // Fit input separately for each possible entity-update timing.
+                // Fitting before adding the push biases the selected input.
+                double targetX = movementData.getDeltaX() / horizontalScale;
+                double targetZ = movementData.getDeltaZ() / horizontalScale;
+                double bestX = lastDX + inputX, bestZ = lastDZ + inputZ;
+                double chosenInputX = inputX, chosenInputZ = inputZ;
                 if (!test) {
-                    // Entity collision adds horizontal velocity after travel.
-                    // Client entity updates can straddle the movement packet,
-                    // so compare the previous and current contact snapshots.
                     EntityPush previous = movementData.getLastEntityPush();
                     EntityPush current = movementData.getEntityPush();
-                    double targetX = movementData.getDeltaX() / horizontalScale;
-                    double targetZ = movementData.getDeltaZ() / horizontalScale;
-                    double best = squaredDistance(lastDX, lastDZ, targetX, targetZ);
-                    double previousError = squaredDistance(lastDX + previous.x, lastDZ + previous.z, targetX, targetZ);
-                    double currentError = squaredDistance(lastDX + current.x, lastDZ + current.z, targetX, targetZ);
-                    if (previousError < best && previousError <= currentError) {
-                        lastDX += previous.x;
-                        lastDZ += previous.z;
-                    } else if (currentError < best) {
-                        lastDX += current.x;
-                        lastDZ += current.z;
+                    double bestError = Double.POSITIVE_INFINITY;
+                    int timings = previous.count == 0 && current.count == 0 ? 1 : 3;
+                    for (int timing = 0; timing < timings; timing++) {
+                        EntityPush push = timing == 1 ? previous : timing == 2 ? current : EntityPush.NONE;
+                        if (timing != 0 && push.count == 0) continue;
+                        double baseX = lastDX + push.x, baseZ = lastDZ + push.z;
+                        double ix, iz;
+                        if (bedrock) {
+                            double radius = Math.hypot(inputX, inputZ);
+                            double tx = targetX - baseX, tz = targetZ - baseZ;
+                            double distance = Math.hypot(tx, tz);
+                            double scale = distance > radius && distance > 0.0D ? radius / distance : 1.0D;
+                            ix = tx * scale;
+                            iz = tz * scale;
+                        } else {
+                            double scale = inputScale(targetX - baseX, targetZ - baseZ, inputX, inputZ);
+                            ix = inputX * scale;
+                            iz = inputZ * scale;
+                        }
+                        double px = baseX + ix, pz = baseZ + iz;
+                        if (climb != 0) {
+                            px = Math.max(-0.15F, Math.min(0.15F, px));
+                            pz = Math.max(-0.15F, Math.min(0.15F, pz));
+                        }
+                        double error = squaredDistance(px, pz, targetX, targetZ);
+                        if (error < bestError) {
+                            bestError = error;
+                            bestX = px;
+                            bestZ = pz;
+                            chosenInputX = ix;
+                            chosenInputZ = iz;
+                        }
                     }
+                }
+                boolean partial = Math.hypot(chosenInputX, chosenInputZ) + 1.0E-9D < Math.abs(f5) * 0.98D;
+                lastDX = bestX;
+                lastDZ = bestZ;
+                if (test && climb != 0) {
+                    lastDX = Math.max(-0.15F, Math.min(0.15F, lastDX));
+                    lastDZ = Math.max(-0.15F, Math.min(0.15F, lastDZ));
                 }
                 lastDX *= horizontalScale;
                 lastDZ *= horizontalScale;

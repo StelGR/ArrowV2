@@ -7,22 +7,22 @@ public class AirStrafeEvidence {
     private double forward;
     private double mean, variance, lastMean, acceleration;
 
-    void reset() {
+    public void reset() {
         count = positive = negative = windows = windowDirection = gap = 0;
         mean = variance = lastMean = acceleration = forward = 0.0D;
     }
 
-    void skip() {
+    public void skip() {
         forward = Math.max(0.0D, forward - 0.025D);
         acceleration = Math.max(0.0D, acceleration - 0.025D);
         if (++gap > 40) reset();
     }
 
-    double getLastMean() { return lastMean; }
+    public double getLastMean() { return lastMean; }
 
     // Repeated overspeed can be concentrated on one tick of each jump.
     // Keep evidence across legal carry ticks without relying on yaw changes.
-    boolean sampleSpeed(double actual, double limit) {
+    public boolean sampleSpeed(double actual, double limit) {
         gap = 0;
         double excess = actual - limit;
         if (excess > 0.0002D) forward += Math.min(1.0D, excess * 250.0D);
@@ -34,7 +34,7 @@ public class AirStrafeEvidence {
 
     // MovementMath already tried every key direction against drag and yaw.
     // Carry repeated impossible turns across landings, regardless of turn sign.
-    boolean sampleAcceleration(double speed, double speedChange, double error, double tolerance,
+    public boolean sampleAcceleration(double speed, double speedChange, double error, double tolerance,
                                float yawChange, float previousYawChange) {
         gap = 0;
         boolean lockedTurn = speed > 0.15D && speedChange < 1.0E-7D && yawChange > 1.5F
@@ -48,7 +48,7 @@ public class AirStrafeEvidence {
         return true;
     }
 
-    boolean sample(double actualX, double actualZ, double predictedX, double predictedZ) {
+    public boolean sample(double actualX, double actualZ, double predictedX, double predictedZ) {
         double speed = Math.hypot(predictedX, predictedZ);
         if (!Double.isFinite(speed) || speed < 0.03D) { skip(); return false; }
         double lateral = (predictedX * actualZ - predictedZ * actualX) / speed;

@@ -133,7 +133,7 @@ public class StuckMotion {
     }
 
     /** Clip a downward move to a known top under the starting footprint. */
-    static double clipToSupport(double movement, double feetY, double supportY) {
+    public static double clipToSupport(double movement, double feetY, double supportY) {
         if (movement >= 0.0D || !Double.isFinite(feetY) || !Double.isFinite(supportY)
                 || supportY > feetY + 1.0E-6D) return movement;
         return Math.max(movement, Math.min(0.0D, supportY - feetY));
