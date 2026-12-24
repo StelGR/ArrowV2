@@ -101,9 +101,9 @@ public class Simulation extends Check {
             return;
         }
         if (isExempt(data, previousBubble)) {
-            horizontalBuffer = Math.max(0.0D, horizontalBuffer - 0.05D);
-            verticalBuffer = Math.max(0.0D, verticalBuffer - 0.05D);
-            groundBuffer = Math.max(0.0D, groundBuffer - 0.05D);
+            horizontalBuffer = decayBuffer(horizontalBuffer);
+            verticalBuffer = decayBuffer(verticalBuffer);
+            groundBuffer = decayBuffer(groundBuffer);
             positionlessTicks = 0;
             sprintEdgeAirTicks = 0;
             model.resetVertical();
@@ -152,7 +152,7 @@ public class Simulation extends Check {
                     data.getDeltaX(), data.getDeltaY(), data.getDeltaZ(), swept);
         }
         model.sampleMovementEvidence(data, push, omittedPositions, riptideActive, previousBubble, sprintEdgeAirTicks);
-        boolean preciseStrafe = model.isPreciseStrafe(), overspeed = model.isOverspeed();
+        boolean preciseStrafe = model.isPreciseStrafe();
         MovementMath.HorizontalPrediction horizontal = model.adjustHorizontal(data, push, riptideActive, actualXZ);
         predictedXZ = horizontal.predictedXZ;
         horizontalError = horizontal.error;
@@ -181,10 +181,10 @@ public class Simulation extends Check {
             }
         }
 
-        horizontalBuffer = preciseStrafe || overspeed ? 7.0D
+        horizontalBuffer = preciseStrafe ? 7.0D
                 : updateBuffer(horizontalBuffer, hasPosition && horizontalError > horizontalTolerance);
         verticalBuffer = checkVertical
-                ? updateVerticalBuffer(verticalBuffer, verticalError, verticalTolerance) : Math.max(0.0D, verticalBuffer - 0.05D);
+                ? updateVerticalBuffer(verticalBuffer, verticalError, verticalTolerance) : decayBuffer(verticalBuffer);
         groundBuffer = updateGroundBuffer(data, hasPosition, groundBuffer);
 
         if (profile.isVerbose()) {
@@ -210,8 +210,6 @@ public class Simulation extends Check {
                             + "\npredictedY " + theme + predictedY
                             + "\nverticalOffset " + theme + verticalError
                             + "\nverticalTolerance " + theme + verticalTolerance
-                            + "\nforwardLimit " + theme + model.getMaxSpeed()
-                            + "\noverspeed " + theme + overspeed
                             + "\naccelXZ " + theme + data.getAccelXZ()
                             + "\nstrafePrecision " + theme + preciseStrafe
                             + "\nstrafeMean " + theme + model.getEvidenceStrafeMean()
@@ -239,6 +237,8 @@ public class Simulation extends Check {
                 || exempt("flight", profile.getPlayer().isFlying() || profile.getLastFlightToggleTimer().hasNotPassed(30))
                 || exempt("vehicle", profile.getPlayer().isInsideVehicle() || data.isOnBoat()
                     || data.getSinceOnBoatTicks() <= 4 || profile.getExempt().isVehicle())
+                || exempt("climbable", data.hasClimbableContact()
+                    || profile.getSimulation().isOnClimbable(data.getLocation()))
                 || exempt("gliding", data.isGlidingOrRecentlyGlided() || data.isPostElytraModelActive())
                 || exempt("pendingVelocity", hasPendingVelocity())
                 || exempt("unknownPiston", data.getSinceNearPistonTicks() <= 3 && !pistons.hasRecent())
@@ -267,7 +267,7 @@ public class Simulation extends Check {
                 || data.isNearPowderSnow() || data.isNearContact() || data.isColliding()
                 || data.isNearPiston() || data.isOnBoat() || profile.isBouncingOnSlime()
                 || GravityUtility.hasRecentGravitySupportChange(profile, 3)) {
-            return Math.max(0.0D, buffer - 0.05D);
+            return decayBuffer(buffer);
         }
         // A horizontal move can leave the edge after its downward collision
         // was resolved against the previous frame's support.
@@ -275,7 +275,7 @@ public class Simulation extends Check {
                 || (profile.isBedrockPlayer() && blocks.hasGroundContact(0.06D))
                 || data.isLastGroundContact();
         return data.isOnGround() && !supported ? Math.min(12.0D, buffer + 1.0D)
-                : Math.max(0.0D, buffer - 0.05D);
+                : decayBuffer(buffer);
     }
 
     private boolean hasCollisionSupport(MovementData data) {
@@ -289,11 +289,15 @@ public class Simulation extends Check {
     }
 
     static double updateVerticalBuffer(double buffer, double error, double tolerance) {
-        if (error <= tolerance) return Math.max(0.0D, buffer - 0.025D);
+        if (error <= tolerance) return decayBuffer(buffer);
         return Math.min(12.0D, buffer + Math.max(1.0D, Math.min(7.0D, error / 0.08D)));
     }
 
     static double updateBuffer(double buffer, boolean mismatch) {
-        return mismatch ? Math.min(12.0D, buffer + 1.0D) : Math.max(0.0D, buffer - 0.05D);
+        return mismatch ? Math.min(12.0D, buffer + 1.0D) : decayBuffer(buffer);
+    }
+
+    static double decayBuffer(double buffer) {
+        return Math.max(0.0D, buffer - 0.02D);
     }
 }

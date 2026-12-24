@@ -1,6 +1,7 @@
 package me.arrow.playerdata.data.impl;
 
 import com.github.retrooper.packetevents.protocol.player.ClientVersion;
+import lombok.Getter;
 import me.arrow.checks.impl.movement.fly.GravityUtility;
 import me.arrow.managers.profile.Profile;
 import me.arrow.playerdata.processors.impl.CollisionProcessor.EntityPush;
@@ -14,8 +15,8 @@ public class LiquidData {
     private Medium origin = Medium.AIR, previous = Medium.AIR;
     private boolean sprinted, supported, shallow, flowing, skipped;
     private double lastGravity = 0.08D;
+    @Getter
     private BubbleMotion bubble = BubbleMotion.NONE;
-    public BubbleMotion getBubble() { return bubble; }
     private double actual;
     public double prediction, passive, tolerance;
     public String type;

@@ -49,7 +49,8 @@ public class MovementEngineClient {
     private final URL healthEndpoint;
     private final String apiKey;
     private final String serverId;
-    private final String sessionId = UUID.randomUUID().toString();
+    // Only the single transport executor changes the session.
+    private String sessionId = UUID.randomUUID().toString();
     private final LinkedBlockingQueue<PendingFrame> pendingFrames = new LinkedBlockingQueue<>();
     private final ScheduledThreadPoolExecutor executor;
     private final ScheduledThreadPoolExecutor healthExecutor;
@@ -187,6 +188,10 @@ public class MovementEngineClient {
     }
 
     private void sendBatch(List<PendingFrame> batch) {
+        sendBatch(batch, true);
+    }
+
+    private void sendBatch(List<PendingFrame> batch, boolean allowSequenceRecovery) {
         JsonObject request = new JsonObject();
         request.addProperty("schemaVersion", 3);
         request.addProperty("serverId", serverId);
@@ -238,6 +243,17 @@ public class MovementEngineClient {
         while (!closed) {
             try {
                 HttpResponse response = post(requestBody);
+                if (allowSequenceRecovery && response.statusCode == 409
+                        && isPlayerSequenceConflict(response.body)) {
+                    // Retrying the identical request cannot repair a stream
+                    // that the engine has already advanced. A new session
+                    // isolates its state while retaining every pending frame.
+                    sessionId = UUID.randomUUID().toString();
+                    batchSequence.set(0L);
+                    acknowledgedBatchSequence = 0L;
+                    sendBatch(batch, false);
+                    return;
+                }
                 if (response.statusCode < 200 || response.statusCode >= 300) {
                     String detail = response.body == null ? "" : response.body.replace('\n', ' ').replace('\r', ' ');
                     if (detail.length() > 240) detail = detail.substring(0, 240);
@@ -310,6 +326,16 @@ public class MovementEngineClient {
         }
 
         failBatch(batch, new IllegalStateException("Movement evaluator client shut down before the batch was acknowledged."));
+    }
+
+    static boolean isPlayerSequenceConflict(String body) {
+        try {
+            JsonObject response = JsonParser.parseString(body).getAsJsonObject();
+            return response.has("error")
+                    && "out_of_order_player_sequence".equals(response.get("error").getAsString());
+        } catch (RuntimeException invalidResponse) {
+            return false;
+        }
     }
 
     private static void failBatch(List<PendingFrame> batch, Throwable failure) {

@@ -7,17 +7,13 @@ import me.arrow.managers.profile.Profile;
 import me.arrow.checks.impl.simulation.fullSim.StuckMotion;
 import me.arrow.checks.impl.simulation.fullSim.PistonMotion;
 import me.arrow.checks.impl.simulation.fullSim.AirStrafeEvidence;
-import me.arrow.playerdata.data.impl.LiquidData;
-import me.arrow.playerdata.data.impl.VelocityData;
+import me.arrow.playerdata.data.impl.*;
 import me.arrow.checks.impl.movement.fly.GravityUtility;
-import me.arrow.playerdata.data.impl.PotionData;
 import me.arrow.playerdata.cache.ChunkCache;
 import me.arrow.utils.ReflectionUtils;
 import me.arrow.utils.custom.CustomLocation;
 import me.arrow.utils.custom.materials.MaterialType;
 import org.bukkit.Material;
-import me.arrow.playerdata.data.impl.ActionData;
-import me.arrow.playerdata.data.impl.MovementData;
 import me.arrow.playerdata.processors.impl.CollisionProcessor.EntityPush;
 import me.arrow.utils.CollisionUtils;
 import me.arrow.utils.custom.BoundingBox;
@@ -44,7 +40,7 @@ import java.util.ArrayList;
 public class MovementMath {
     private final Profile profile;
     private final AirStrafeEvidence airStrafe = new AirStrafeEvidence();
-    @Getter private boolean preciseStrafe, overspeed;
+    @Getter private boolean preciseStrafe;
     private boolean evidenceAirSample;
     public void resetAirEvidence() { airStrafe.reset(); }
     public void skipAirEvidence() { airStrafe.skip(); }
@@ -135,8 +131,6 @@ public class MovementMath {
     private float blockFriction;
     @Getter
     private int scenarioAmount;
-    @Getter
-    private int edgeSneakTick;
     @Setter
     @Getter
     private float knownInputF;
@@ -148,14 +142,11 @@ public class MovementMath {
     private boolean verticalInitialized, verticalSupported, edgeJumpGrace, climbLaunchPossible;
     private CollisionContext frameCollision;
     private boolean ceilingHit;
-    private boolean lastStep, lastLastStep;
+    private boolean lastStep, lastLastStep, edgeGroundDrag;
+    private double sneakDepth;
+    private double edgeCarryX, edgeCarryZ, nextEdgeX, nextEdgeZ;
     @Getter
     private boolean collisionDataKnown = true;
-    private double maxSpeedSquared;
-
-    public double getMaxSpeed() {
-        return Math.sqrt(maxSpeedSquared);
-    }
 
     private double blockMovementLimit = -1.0D;
     private int blockMotionCarryTicks;
@@ -204,7 +195,6 @@ public class MovementMath {
         boolean dry = measurable && !data.isInsideWater() && !data.isWasInWater()
                 && !data.getLiquidData().active() && !data.hasClimbableContact()
                 && profile.getVelocityData().getSimulationVelocity() == null && !stuck.resetCarry();
-        overspeed = dry && sprintEdgeAirTicks == 0 && airStrafe.sampleSpeed(actualXZ, getMaxSpeed());
         measurable &= data.isLastGroundContact() == data.isLastLastGroundContact();
         boolean airSample = dry && measurable && !data.isOnGround() && !data.isLastOnGround() && !data.isLastLastOnGround();
         evidenceAirSample = airSample;
@@ -439,7 +429,7 @@ public class MovementMath {
 
     public void resetVertical() {
         verticalInitialized = verticalSupported = false;
-        lastStep = lastLastStep = false;
+        lastStep = lastLastStep = edgeGroundDrag = false;
         edgeJumpGrace = false;
         climbLaunchPossible = false;
         verticalVelocity = verticalPending = 0.0D;
@@ -456,6 +446,11 @@ public class MovementMath {
         return blocks != null && !blocks.hasUnresolvedCollisionShape()
                 && (blocks.hasExactGroundSupport() || blocks.hasLandingGroundSupport()
                     || (profile.isBedrockPlayer() && blocks.hasGroundContact(0.06D)));
+    }
+
+    private double sneakProbeDepth() {
+        return profile.getVersion() != null && profile.getVersion().isOlderThan(ClientVersion.V_1_14)
+                ? 1.0D : stepHeight();
     }
 
     private double stepHeight() {
@@ -537,6 +532,10 @@ public class MovementMath {
         return dy < -0.13D ? -0.05D / dy : 1.0D;
     }
 
+    static boolean leavesSupport(boolean supportedAtStart, double horizontal, double dy, double incoming) {
+        return supportedAtStart && horizontal > 0.0D && Math.abs(dy) <= 0.003D && incoming < 0.0D;
+    }
+
     static boolean edgeJumpSupported(boolean lastPacketGround, boolean priorSupport, double lastDy) {
         // Vertical collision is resolved before horizontal movement. The last
         // packet can still be grounded after its horizontal move leaves a corner.
@@ -548,12 +547,19 @@ public class MovementMath {
     }
 
     public double predictVertical(MovementData data, boolean hasPosition) {
-        boolean onSurface = verticalContact(data);
-        boolean wasSupported = verticalSupported || lastStep || edgeJumpGrace || data.isLastGroundContact()
+        double actual = data.getDeltaY();
+        // A ground packet can describe the previous contact while the
+        // reported position has already risen away from the floor.
+        boolean onSurface = verticalContact(data) && (actual <= 1.0E-5D
+                || frameCollision != null && frameCollision.hasSupportAt(data.getDeltaX(), data.getDeltaZ(), actual));
+        boolean wasSupported = verticalSupported || lastStep || data.isLastGroundContact()
                 || collisionSupport(data.getLastNearbyBlocksResult())
+                || frameCollision != null && frameCollision.hasSupportAt(0.0D, 0.0D, 0.0D);
+        // A late jump can use the preceding collision, but cannot create another floor.
+        boolean canJump = wasSupported || edgeJumpGrace
                 || edgeJumpSupported(data.isLastOnGround(), collisionSupport(data.getLastLastNearbyBlocksResult()),
                         data.getLastDeltaY());
-        double actual = data.getDeltaY();
+        edgeJumpGrace = false;
         boolean headContact = ceilingHit || (data.isUnderblock() && data.hasHeadContact())
                 || (data.isLastUnderblock() && data.hasHeadContact(data.getLastLocation()));
         if (!headContact && hasPosition && (actual > 0.0D || data.getLastDeltaY() > 0.0D)) {
@@ -596,16 +602,15 @@ public class MovementMath {
         }
         double predicted = verticalPending + move;
         boolean jumpImpulse = false;
-        boolean edgeDeparture = hasPosition && wasSupported && !onSurface && !headContact
-                && data.getDeltaXZ() > 0.0D && Math.abs(actual) <= 0.003D
-                && expectedMove < 0.0D;
+        boolean edgeDeparture = hasPosition && !onSurface && !headContact
+                && leavesSupport(wasSupported, data.getDeltaXZ(), actual, expectedMove);
         if (edgeDeparture) {
             // The client can finish the horizontal move that leaves a ledge
             // before gravity changes its reported Y on the following tick.
             move = -verticalPending;
             predicted = 0.0D;
         }
-        if (hasPosition && wasSupported && !headClipped && !edgeDeparture) {
+        if (hasPosition && canJump && !headClipped && !edgeDeparture) {
             double jump = simulationJumpMotion(data);
             if (headContact) {
                 double clippedJump = actual - verticalPending;
@@ -672,14 +677,15 @@ public class MovementMath {
             double tolerance = profile.isBedrockPlayer() ? 0.025D : 1.0E-5D;
             if (Double.isFinite(bounceVelocity)) {
                 verticalVelocity = bounceVelocity;
+            } else if (jumpImpulse) {
+                verticalVelocity = nextVertical(move);
             } else if (Math.abs(actual - predicted) <= tolerance) {
                 verticalVelocity = nextVertical(onSurface || headClipped || edgeDeparture || stepped ? 0.0D : actual - verticalPending);
             } else {
                 verticalVelocity = nextVertical(onSurface || headClipped || edgeDeparture || stepped ? 0.0D : move);
             }
             verticalPending = 0.0D;
-            if (edgeDeparture) edgeJumpGrace = true;
-            else if (jumpImpulse || edgeJumpGrace) edgeJumpGrace = false;
+            edgeJumpGrace = edgeDeparture;
         } else {
             verticalPending = Math.max(-64.0D, Math.min(64.0D, predicted));
             verticalVelocity = nextVertical(onSurface ? 0.0D : move);
@@ -693,7 +699,7 @@ public class MovementMath {
         // when the horizontal part of the step ended beyond the corner.
         lastLastStep = lastStep;
         lastStep = stepped && expectedMove < 0.0D;
-        verticalSupported = onSurface;
+        verticalSupported = onSurface && !jumpImpulse;
         return predicted;
     }
 
@@ -807,6 +813,10 @@ public class MovementMath {
 
     private boolean named(Material material, String name) {
         return material != null && material.name().equals(name);
+    }
+
+    public boolean isOnClimbable(CustomLocation location) {
+        return climbableAt(location) != 0;
     }
 
     private int climbableAt(CustomLocation location) {
@@ -945,6 +955,11 @@ public class MovementMath {
             simulateMovement(kbX, kbZ, true, false, 1.0D);
             return;
         }
+        // Edge backoff shortens displacement without cancelling the underlying velocity.
+        boolean carry = collisionDataKnown && lowestMatch <= 0.003D && !profile.getTeleportData().isTeleporting();
+        edgeCarryX = carry ? nextEdgeX : 0.0D;
+        edgeCarryZ = carry ? nextEdgeZ : 0.0D;
+        nextEdgeX = nextEdgeZ = 0.0D;
         stuckMotion.update(profile, profile.getMovementData());
         simulateMovement(kbX, kbZ, false, stuckMotion.resetCarry(), stuckMotion.horizontalScale());
     }
@@ -1027,9 +1042,9 @@ public class MovementMath {
         collisionDataKnown = true;
         if (!test) {
             partialInput = false;
-            maxSpeedSquared = 0.0D;
             blockMovementLimit = -1.0D;
         }
+        sneakDepth = actionData.isSneaking() || actionData.getSinceSneakingTicks() <= 2 ? sneakProbeDepth() : 0.0D;
         CollisionContext collision = test ? null : collisionContext(movementData, velocity, baseSpeed);
         if (!test) {
             frameCollision = collision;
@@ -1069,11 +1084,11 @@ public class MovementMath {
                 && !actionData.hasRecentPistonUpdate(8 + profile.getConnectionData().getClientTickTrans() * 2)
                 && !profile.getPlayer().isFlying() && !profile.getPlayer().isInsideVehicle();
         double dy = movementData.getDeltaY();
-        boolean jumpPossible = onGround && dy > 0.0D
-                && (Math.abs(dy - jumpY) <= (bedrock ? 0.025D : 1.0E-4D)
+        boolean jumpPossible = onGround && ((collision != null && collision.canClipJump(jumpY, dy))
+                || dy > 0.0D && (Math.abs(dy - jumpY) <= (bedrock ? 0.025D : 1.0E-4D)
                 || (dy < jumpY && ((!test && ceilingHit) || movementData.isUnderblock() && movementData.hasHeadContact()))
                 || (movementData.getDeltaXZ() > 0.0D && dy <= stepHeight() + 1.0E-6D
-                    && collisionSupport(movementData.getNearbyBlocksResult())));
+                    && collisionSupport(movementData.getNearbyBlocksResult()))));
 
         // reset outputs
         if (!test) {
@@ -1085,27 +1100,50 @@ public class MovementMath {
 
         // A descending partial block can leave the packet's ground flag and
         // the sampled collision footprint on opposite sides of the step.
-        boolean stairAlternative = !test && descendingStepAlternative(movementData.isNearStepMaterial(),
+        boolean descending = !test && descendingStepAlternative(movementData.isNearStepMaterial(),
                 movementData.getDeltaY(), stepHeight(), movementData.isLastOnGround(),
                 movementData.isLastGroundContact(), movementData.isLastLastOnGround(),
                 movementData.isLastLastGroundContact());
+        // A sprint jump can finish flush with the next tread while the client
+        // is still airborne. Its next move carries air drag despite foot contact.
+        boolean ascending = !test && onGround && collisionDataKnown && collision != null
+                && movementData.isLastOnGround() && !movementData.isLastLastOnGround()
+                && (movementData.isLastLastGroundContact() || lastLastStep)
+                && collision.supportedRise(movementData.getDeltaX(), movementData.getDeltaZ(), dy);
+        jumpPossible |= ascending;
+        boolean stepAlternative = descending || ascending;
+        // A move starting just beyond a ledge can still use ground acceleration.
+        // Its drag belongs to that same move, even after the footprint loses support.
+        boolean groundDrag = movementData.isLastLastGroundContact() || lastLastStep || (!test && edgeGroundDrag);
+        if (!test) {
+            edgeGroundDrag = edgeJumpGrace && movementData.isLastOnGround()
+                    && !movementData.isLastGroundContact() && !resetCarry;
+        }
+        boolean alternateGroundDrag = descending && (groundDrag || movementData.isLastLastOnGround());
+        boolean edgeCarry = !test && !resetCarry && (edgeCarryX != 0 || edgeCarryZ != 0);
         mainLoop:
         for (float[] floats : KEY_COMBOS) {
             for (boolean attack : BOOLEANS_REVERSED) {
                 for (boolean sprint : BOOLEANS_REVERSED) {
                     if (!bruteforceSprint && !test && sprint != actionData.isSprinting()) continue;
-                    for (int alternative = 0; alternative <= (stairAlternative ? 1 : 0); alternative++) {
-                        if (processScenario(floats, attack, sprint, kbX, kbZ, test,
-                                friction, lastTickFriction, airDrag, attributes, velocity, additiveVelocity, sprintAllowed,
-                                onGround || (alternative != 0 && movementData.isLastOnGround()), yaw, modernMovement,
-                                baseSpeed, sneakScale, depthStrider, bedrock, resetCarry, horizontalScale, jumpPossible,
-                                blockSpeed, climb, honeyScale, collision, blockLimitEligible, alternative != 0)) {
-                            break mainLoop;
+                    for (int alternative = 0; alternative <= (stepAlternative ? 1 : 0); alternative++) {
+                        for (int carry = edgeCarry ? 1 : 0; carry >= 0; carry--) {
+                            if (processScenario(floats, attack, sprint, kbX, kbZ, test,
+                                    friction, lastTickFriction, airDrag, attributes, velocity, additiveVelocity, sprintAllowed,
+                                    onGround || (alternative != 0 && movementData.isLastOnGround()), yaw, modernMovement,
+                                    baseSpeed, sneakScale, depthStrider, bedrock, resetCarry, horizontalScale, jumpPossible,
+                                    blockSpeed, climb, honeyScale, collision, blockLimitEligible, wasWasOnBoat || (alternative == 0 ? groundDrag : alternateGroundDrag), carry != 0)) {
+                                break mainLoop;
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    static float horizontalDrag(boolean grounded, float friction) {
+        return grounded ? friction * 0.91F : 0.91F;
     }
 
     static boolean descendingStepAlternative(boolean nearStep, double dy, double height,
@@ -1122,7 +1160,7 @@ public class MovementMath {
                                     boolean modernMovement, double baseSpeed, float sneakScale,
                                     float depthStrider, boolean bedrock, boolean resetCarry, double horizontalScale, boolean jumpPossible,
                                     float blockSpeed, int climb, double honeyScale,
-                                    CollisionContext collision, boolean blockLimitEligible, boolean stairAlternative) {
+                                    CollisionContext collision, boolean blockLimitEligible, boolean useGroundDrag, boolean carryEdge) {
         // A sustained land sprint needs forward input. Forward plus strafe
         // remains legal, as does swimming with a different input model.
         if (!sprintAllowed) sprint = false;
@@ -1136,7 +1174,7 @@ public class MovementMath {
         double moveStrafe = floats[0];
         MovementData movementData = profile.getMovementData();
         ActionData actionData = profile.getActionData();
-        me.arrow.playerdata.data.impl.PredictionData prediction = profile.getPredictionData();
+        PredictionData prediction = profile.getPredictionData();
         boolean requireSneak = actionData.isSneaking() && prediction.getSneakingTicks() > 2;
         boolean allowSneak = actionData.isSneaking() || actionData.getSinceSneakingTicks() <= 2;
         for (boolean sneaking : BOOLEANS_REVERSED) {
@@ -1148,8 +1186,13 @@ public class MovementMath {
                         continue; // skip impossible case
                     }
                 }
+                boolean squareInput = profile.getVersion().isNewerThanOrEquals(ClientVersion.V_1_21_5);
                 double currentMoveForward = moveForward;
                 double currentMoveStrafe = moveStrafe;
+                if (squareInput && !bedrock && moveForward != 0 && moveStrafe != 0) {
+                    currentMoveForward /= (float) Math.sqrt(2);
+                    currentMoveStrafe /= (float) Math.sqrt(2);
+                }
                 if (sneaking) {
                     float multiplier = sneakScale;
                     currentMoveForward *= multiplier;
@@ -1159,7 +1202,7 @@ public class MovementMath {
                 float strafe = (float) currentMoveStrafe;
                 forward *= 0.98f;
                 strafe *= 0.98f;
-                if (profile.getVersion() != null && profile.getVersion().isNewerThanOrEquals(ClientVersion.V_1_21_5)) {
+                if (squareInput) {
                     float length = (float) Math.sqrt(forward * forward + strafe * strafe);
                     if (length > 0.0F) {
                         forward /= length;
@@ -1174,8 +1217,8 @@ public class MovementMath {
 
                 // The new movement must be predicted from Karhu's lastDX/Z,
                 // rather than feeding this packet's observation back in.
-                double lastDX = movementData.getLastDeltaX();
-                double lastDZ = movementData.getLastDeltaZ();
+                double lastDX = movementData.getLastDeltaX() + (carryEdge ? edgeCarryX : 0.0D);
+                double lastDZ = movementData.getLastDeltaZ() + (carryEdge ? edgeCarryZ : 0.0D);
                 lastDX *= honeyScale;
                 lastDZ *= honeyScale;
                 // Block speed is applied after the preceding move, before its
@@ -1184,10 +1227,7 @@ public class MovementMath {
                 lastDZ *= blockSpeed;
 
                 if (!movementData.isWasWasInWater()) {
-                    boolean wasWasOnBoat = movementData.isLastLastOnBoat() || movementData.getSinceOnBoatTicks() <= 2;
-                    boolean lastLastGround = movementData.isLastLastGroundContact() || lastLastStep || wasWasOnBoat
-                            || (stairAlternative && movementData.isLastLastOnGround());
-                    float drag = lastLastGround ? lastTickFriction * 0.91F : 0.91F;
+                    float drag = horizontalDrag(useGroundDrag, lastTickFriction);
                     if (attributes) drag = modifiedFactor(drag, airDrag);
                     lastDX *= drag;
                     lastDZ *= drag;
@@ -1285,13 +1325,6 @@ public class MovementMath {
                     }
                 }
 
-                // Bound the speed before fitting input to the observed packet.
-                // Each legal input segment reaches its maximum at an endpoint.
-                if (!test && !bedrock) {
-                    double x = lastDX + inputX, z = lastDZ + inputZ;
-                    maxSpeedSquared = Math.max(maxSpeedSquared, Math.max(lastDX * lastDX + lastDZ * lastDZ, x * x + z * z));
-                }
-
                 if (blockLimitEligible) {
                     // The reachable input segment is bounded by its endpoints.
                     // Entity pushes can arrive in either adjacent snapshot.
@@ -1306,6 +1339,9 @@ public class MovementMath {
                 // Fitting before adding the push biases the selected input.
                 double targetX = movementData.getDeltaX() / horizontalScale;
                 double targetZ = movementData.getDeltaZ() / horizontalScale;
+                boolean backOff = sneaking && collision != null && sneakDepth > 0.0D
+                        && collision.canBackOff(onGround, movementData.getLastFallDistance(), sneakDepth,
+                                jump && onGround && jumpPossible);
                 double bestX = lastDX + inputX, bestZ = lastDZ + inputZ;
                 double chosenInputX = inputX, chosenInputZ = inputZ;
                 if (!test) {
@@ -1335,7 +1371,31 @@ public class MovementMath {
                             px = Math.max(-0.15F, Math.min(0.15F, px));
                             pz = Math.max(-0.15F, Math.min(0.15F, pz));
                         }
-                        double error = squaredDistance(px, pz, targetX, targetZ);
+                        double error;
+                        if (backOff && (!collision.sneakSupported(px * horizontalScale, pz * horizontalScale, sneakDepth)
+                                || !collision.sneakSupported((baseX + inputX) * horizontalScale,
+                                        (baseZ + inputZ) * horizontalScale, sneakDepth))) {
+                            // The client backs off each axis before collision resolution.
+                            // Try the full input too, since diagonal backoff is asymmetric.
+                            error = collision.sneakError(px * horizontalScale, pz * horizontalScale,
+                                    sneakDepth, movementData.getDeltaX(), movementData.getDeltaZ());
+                            double fullX = baseX + inputX, fullZ = baseZ + inputZ;
+                            if (climb != 0) {
+                                fullX = Math.max(-0.15F, Math.min(0.15F, fullX));
+                                fullZ = Math.max(-0.15F, Math.min(0.15F, fullZ));
+                            }
+                            double fullError = collision.sneakError(fullX * horizontalScale, fullZ * horizontalScale,
+                                    sneakDepth, movementData.getDeltaX(), movementData.getDeltaZ());
+                            if (fullError <= error) {
+                                px = fullX;
+                                pz = fullZ;
+                                ix = inputX;
+                                iz = inputZ;
+                                error = fullError;
+                            }
+                        } else {
+                            error = squaredDistance(px, pz, targetX, targetZ);
+                        }
                         if (error < bestError) {
                             bestError = error;
                             bestX = px;
@@ -1355,7 +1415,11 @@ public class MovementMath {
                 lastDX *= horizontalScale;
                 lastDZ *= horizontalScale;
                 if (collision != null) {
-                    collision.clip(lastDX, lastDZ);
+                    if (backOff) {
+                        collision.clipSneaking(lastDX, lastDZ, sneakDepth);
+                    } else {
+                        collision.clip(lastDX, lastDZ);
+                    }
                     lastDX = collision.clippedX;
                     lastDZ = collision.clippedZ;
                 }
@@ -1372,6 +1436,8 @@ public class MovementMath {
                     }
                 } else {
                     if (moveDiff < lowestMatch) {
+                        nextEdgeX = backOff ? collision.retainedX : 0.0D;
+                        nextEdgeZ = backOff ? collision.retainedZ : 0.0D;
                         lowestMatch = moveDiff;
                         outputX = lastDX;
                         outputZ = lastDZ;
@@ -1386,12 +1452,6 @@ public class MovementMath {
                         this.moveStrafe = strafe;
                         this.f5 = f5;
                         this.blockFriction = friction;
-                        if (CollisionUtils.isNearEdge(movementData.getLocation())) {
-                            if (sneaking || actionData.isSneaking()) {
-                                this.edgeSneakTick = profile.getTick();
-                            }
-                        }
-
                         if (this.lowestMatch < 1e-15) {
                             //Bukkit.broadcastMessage("test");
                             //return true;
@@ -1428,10 +1488,17 @@ public class MovementMath {
         }
         // Include the floor below a possible landing, even if the packet ends higher.
         double minY = Math.min(feetY, last.getY());
+        if (stepHeight > 0.0D) minY = Math.min(minY, last.getY() - 1.0E-6D);
+        if (sneakDepth > 0.0D) minY = Math.min(minY, last.getY() - sneakDepth);
         if (stepHeight > 0.0D && verticalVelocity < 0.0D) {
             minY = Math.min(minY, feetY - stepHeight - 1.0E-6D);
         }
-        double maxY = Math.max(feetY, last.getY() + stepHeight) + height;
+        // A jump may report no rise when the ceiling clips it immediately.
+        // Include the attempted rise in the collision query for that frame.
+        double jumpSweep = data.getDeltaY() >= 0.0D && (data.isLastGroundContact()
+                || collisionSupport(data.getLastNearbyBlocksResult()))
+                ? simulationJumpMotion(data) : 0.0D;
+        double maxY = Math.max(feetY, last.getY() + Math.max(stepHeight, jumpSweep)) + height;
         double halfX = widthX * 0.5D, halfZ = widthZ * 0.5D;
         int minX = (int) Math.floor(last.getX() - halfX - reach);
         int maxX = (int) Math.floor(last.getX() + halfX + reach);
@@ -1463,8 +1530,10 @@ public class MovementMath {
                 }
             }
         }
-        return new CollisionContext(last.getX(), feetY, last.getZ(), halfX, halfZ, height, boxes,
+        CollisionContext context = new CollisionContext(last.getX(), feetY, last.getZ(), halfX, halfZ, height, boxes,
                 last.getY(), stepHeight, profile.isBedrockPlayer() ? 0.025D : 1.0E-5D);
+        context.footProbe = profile.getVersion().isNewerThanOrEquals(ClientVersion.V_1_21_5) && !profile.isBedrockPlayer();
+        return context;
     }
 
     /** Resolve a slowed movement against the starting footprint before comparing Y. */
@@ -1477,7 +1546,14 @@ public class MovementMath {
     static final class CollisionContext {
         private final double x, y, z, halfX, halfZ, height, startY, stepHeight, stepTolerance;
         private final List<CollisionBounds> boxes;
-        double clippedX, clippedZ;
+        double clippedX, clippedZ, retainedX, retainedZ;
+        boolean footProbe;
+
+        boolean canBackOff(boolean grounded, double fall, double depth, boolean jumping) {
+            if (!footProbe) return grounded;
+            return !jumping && (grounded || (fall >= 0 && fall < depth
+                    && hasSneakCollision(0, 0, depth - fall)));
+        }
 
         CollisionContext(double x, double y, double z, double halfX, double halfZ,
                                  double height, List<CollisionBounds> boxes) {
@@ -1513,6 +1589,86 @@ public class MovementMath {
                 body = clearance >= 1.5D ? 1.5D : 0.6F;
             }
             return Math.abs(clearance - body - rise) <= stepTolerance;
+        }
+
+        // Jump input is applied before vertical collision. Even a ceiling
+        // touching the head can leave a zero-Y sprint-jump displacement.
+        boolean canClipJump(double jump, double observed) {
+            if (jump <= 0.0D || observed < -stepTolerance || observed >= jump) return false;
+            double clipped = clipY(startY, 0.0D, 0.0D, jump);
+            return clipped < jump - 1.0E-7D && Math.abs(clipped - observed) <= stepTolerance;
+        }
+
+        // Check the actual footprint, including narrow corners and partial
+        // block shapes, at the beginning or end of the move.
+        boolean hasSupportAt(double dx, double dz, double dy) {
+            double feet = startY + dy;
+            for (CollisionBounds box : boxes) {
+                if (Math.abs(box.maxY - feet) <= stepTolerance
+                        && x + dx + halfX > box.minX && x + dx - halfX < box.maxX
+                        && z + dz + halfZ > box.minZ && z + dz - halfZ < box.maxZ) return true;
+            }
+            return false;
+        }
+
+        boolean supportedRise(double dx, double dz, double dy) {
+            return dy > stepTolerance && dy <= stepHeight + stepTolerance
+                    && hasSupportAt(0, 0, 0) && hasSupportAt(dx, dz, dy);
+        }
+
+        // Sneaking probes the shifted player box below the starting position.
+        // Reduce X, then Z, then both in 0.05-block increments.
+        void clipSneaking(double dx, double dz, double depth) {
+            retainedX = retainedZ = 0.0D;
+            // Do not iterate beyond the collision query's maximum reach.
+            if (!(Math.abs(dx) <= 4 && Math.abs(dz) <= 4)) {
+                clip(dx, dz);
+                return;
+            }
+            double requestedX = dx, requestedZ = dz;
+            while (dx != 0.0D && !hasSneakCollision(dx, 0.0D, depth)) dx = reduceSneak(dx);
+            while (dz != 0.0D && !hasSneakCollision(0.0D, dz, depth)) dz = reduceSneak(dz);
+            while (dx != 0.0D && dz != 0.0D && !hasSneakCollision(dx, dz, depth)) {
+                dx = reduceSneak(dx);
+                dz = reduceSneak(dz);
+            }
+            clip(dx, dz);
+            retainedX = clippedX == dx ? requestedX - dx : 0.0D;
+            retainedZ = clippedZ == dz ? requestedZ - dz : 0.0D;
+        }
+
+        boolean sneakSupported(double dx, double dz, double depth) {
+            return (dx == 0.0D || hasSneakCollision(dx, 0.0D, depth))
+                    && (dz == 0.0D || hasSneakCollision(0.0D, dz, depth))
+                    && (dx == 0.0D || dz == 0.0D || hasSneakCollision(dx, dz, depth));
+        }
+
+        double sneakError(double dx, double dz, double depth, double actualX, double actualZ) {
+            clipSneaking(dx, dz, depth);
+            return squaredDistance(clippedX, clippedZ, actualX, actualZ);
+        }
+
+        private static double reduceSneak(double value) {
+            return Math.abs(value) <= 0.05D ? 0.0D : value - Math.copySign(0.05D, value);
+        }
+
+        private boolean hasSneakCollision(double dx, double dz, double depth) {
+            double minX = x + dx - halfX, maxX = x + dx + halfX;
+            double minZ = z + dz - halfZ, maxZ = z + dz + halfZ;
+            double minY = startY - depth, maxY = minY + height;
+            if (footProbe) {
+                minX += 1e-7;
+                minZ += 1e-7;
+                maxX -= 1e-7;
+                maxZ -= 1e-7;
+                minY -= 1e-7;
+                maxY = startY;
+            }
+            for (CollisionBounds box : boxes) {
+                if (maxX > box.minX && minX < box.maxX && maxZ > box.minZ && minZ < box.maxZ
+                        && maxY > box.minY && minY < box.maxY) return true;
+            }
+            return false;
         }
 
         void clip(double dx, double dz) {

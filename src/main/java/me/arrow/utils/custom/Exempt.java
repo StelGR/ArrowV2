@@ -46,6 +46,10 @@ public class Exempt {
         this.teleports = profile.getTeleportData().isTeleporting();
     }
 
+    public boolean isTeleports() {
+        return profile.getTeleportData() != null && profile.getTeleportData().isTeleporting();
+    }
+
     public boolean movement() {
         return this.movement;
     }

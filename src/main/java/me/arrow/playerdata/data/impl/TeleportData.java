@@ -10,7 +10,6 @@ import com.github.retrooper.packetevents.protocol.teleport.RelativeFlag;
 import com.github.retrooper.packetevents.protocol.world.Location;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerFlying;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientTeleportConfirm;
-import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientSteerVehicle;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerPositionAndLook;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerUseBed;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityAnimation;
@@ -67,6 +66,11 @@ public class TeleportData implements Data {
      */
     private static final double TELEPORT_ACCEPT_DISTANCE = 1.0D;
 
+    // Exempt at most two movement packets, and never for longer than 100 ms.
+    private static final long EXEMPT_NANOS = 100_000_000L;
+    private static final long RECORD_TIMEOUT_NANOS = 3_000_000_000L;
+    private volatile long lastTeleportNanos;
+    private int mountedEntityId = -1;
     private boolean teleportAppliedThisTick;
     private int exemptTicksRemaining;
     private int ticksSinceTeleportMatch = 1000;
@@ -129,8 +133,7 @@ public class TeleportData implements Data {
                 WrapperPlayServerEntityAnimation anim = new WrapperPlayServerEntityAnimation(event);
                 if (anim.getEntityId() == profile.getPlayer().getEntityId()
                         && anim.getType() == WrapperPlayServerEntityAnimation.EntityAnimationType.WAKE_UP) {
-                    teleportTicks = 0;
-                    exemptTicksRemaining = Math.max(exemptTicksRemaining, getLagCompensatedExemptTicks());
+                    beginTeleportGrace();
                     updateExemptState();
                 }
             } catch (Throwable ignored) {}
@@ -149,9 +152,11 @@ public class TeleportData implements Data {
                         break;
                     }
                 }
-                if (!isPassenger) {
-                    teleportTicks = 0;
-                    exemptTicksRemaining = Math.max(exemptTicksRemaining, getLagCompensatedExemptTicks());
+                if (isPassenger) {
+                    mountedEntityId = passengers.getEntityId();
+                } else if (mountedEntityId == passengers.getEntityId()) {
+                    mountedEntityId = -1;
+                    beginTeleportGrace();
                     updateExemptState();
                 }
             } catch (Throwable ignored) {}
@@ -201,7 +206,7 @@ public class TeleportData implements Data {
         // Begin exempting immediately. Vanilla treats movement around a teleport as
         // untrusted until the client acknowledges/applies the server position. This is
         // especially important for legacy clients, which have no teleport ID to confirm.
-        teleportTicks = 0;
+        beginTeleportGrace();
         updateExemptState();
 
         if (Config.Setting.DEBUG.getBoolean()) {
@@ -215,17 +220,6 @@ public class TeleportData implements Data {
     @Override
     public void processReceive(PacketReceiveEvent event) {
         PacketTypeCommon pkt = event.getPacketType();
-
-        // 0. Handle vehicle dismount – the next flying packet will jump from vehicle pos to dismount pos
-        if (pkt.equals(PacketType.Play.Client.STEER_VEHICLE)) {
-            WrapperPlayClientSteerVehicle steer = new WrapperPlayClientSteerVehicle(event);
-            if (steer.isUnmount()) {
-                teleportTicks = 0;
-                exemptTicksRemaining = Math.max(exemptTicksRemaining, getLagCompensatedExemptTicks());
-                updateExemptState();
-            }
-            return;
-        }
 
         // 1. Handle 1.9+ TeleportConfirm
         if (pkt.equals(PacketType.Play.Client.TELEPORT_CONFIRM)) {
@@ -262,7 +256,7 @@ public class TeleportData implements Data {
 
     private void handleFlying(WrapperPlayClientPlayerFlying packet) {
 
-        teleportTicks++;
+        if (teleportTicks < 1000) teleportTicks++;
         teleportAppliedThisTick = false;
 
         if (ticksSinceTeleportMatch < 1000) {
@@ -278,15 +272,13 @@ public class TeleportData implements Data {
         if (packet.hasPositionChanged()) {
             Location loc = packet.getLocation();
             currentPos = new Vector(loc.getX(), loc.getY(), loc.getZ());
-        } else if (profile.getMovementData() != null && profile.getMovementData().getLocation() != null) {
-            CustomLocation loc = profile.getMovementData().getLocation();
-            currentPos = new Vector(loc.getX(), loc.getY(), loc.getZ());
         }
 
         TeleportRecord matched = null;
 
         if (currentPos != null && !pendingTeleports.isEmpty()) {
             for (TeleportRecord record : pendingTeleports) {
+                if (recordExpired(record, System.nanoTime())) continue;
                 if (record.getTargetWorldId() != null && currentWorldId != null
                         && !record.getTargetWorldId().equals(currentWorldId)) {
                     continue;
@@ -319,6 +311,7 @@ public class TeleportData implements Data {
             teleportAppliedThisTick = true;
             exemptTicksRemaining = 1;
             teleportTicks = 0;
+            lastTeleportNanos = System.nanoTime();
             ticksSinceTeleportMatch = 0;
             lastTeleportTarget = matched.getTargetPosition();
             zeroAmount++;
@@ -344,11 +337,10 @@ public class TeleportData implements Data {
         }
 
         // Age pending records and prune expired ones
-        int timeoutTicks = getTeleportTimeoutTicks();
         Iterator<TeleportRecord> iterator = pendingTeleports.iterator();
         while (iterator.hasNext()) {
             TeleportRecord record = iterator.next();
-            if (++record.ageFlyingTicks > timeoutTicks) {
+            if (recordExpired(record, System.nanoTime())) {
                 if (record.isSetback()) {
                     if (profile.getMovementData() != null && profile.getMovementData().getSetbackProcessor() != null) {
                         profile.getMovementData().getSetbackProcessor().onSetbackTimeout();
@@ -422,7 +414,7 @@ public class TeleportData implements Data {
         pendingTeleports.add(record);
         teleportsPending = pendingTeleports.size();
         teleportAmount++;
-        teleportTicks = 0;
+        beginTeleportGrace();
         updateExemptState();
     }
 
@@ -432,17 +424,45 @@ public class TeleportData implements Data {
         }
     }
 
+    private void beginTeleportGrace() {
+        teleportTicks = 0;
+        lastTeleportNanos = System.nanoTime();
+        exemptTicksRemaining = 2;
+    }
+
+    static boolean withinGrace(long elapsedNanos, int packets) {
+        return elapsedNanos >= 0 && elapsedNanos <= EXEMPT_NANOS && packets >= 0 && packets < 2;
+    }
+
+    private boolean recordExpired(TeleportRecord record, long now) {
+        return now - record.sentNanos > RECORD_TIMEOUT_NANOS;
+    }
+
+    public int getTeleportTicks() {
+        return teleportTicks <= 1 && !hasRecentTeleport() ? 1000 : teleportTicks;
+    }
+
+    public boolean hasRecentTeleport() {
+        long last = lastTeleportNanos;
+        return last != 0 && withinGrace(System.nanoTime() - last, teleportTicks);
+    }
+
     public boolean isTeleporting() {
-        return teleportAppliedThisTick || exemptTicksRemaining > 0 || !pendingTeleports.isEmpty();
+        // Pending records remain available for matching after grace expires.
+        // Slow or stopped movement packets cannot extend the exemption.
+        return hasRecentTeleport() && (teleportAppliedThisTick || exemptTicksRemaining > 0
+                || !pendingTeleports.isEmpty());
     }
 
     public boolean hasPendingTeleports() {
-        return !pendingTeleports.isEmpty();
+        long now = System.nanoTime();
+        for (TeleportRecord record : pendingTeleports) if (!recordExpired(record, now)) return true;
+        return false;
     }
 
     public boolean hasPendingExternalTeleports() {
         for (TeleportRecord record : pendingTeleports) {
-            if (!record.isSetback()) {
+            if (!recordExpired(record, System.nanoTime()) && !record.isSetback()) {
                 return true;
             }
         }
@@ -451,7 +471,7 @@ public class TeleportData implements Data {
 
     public boolean hasConfirmedTeleport() {
         for (TeleportRecord record : pendingTeleports) {
-            if (record.isConfirmed()) {
+            if (!recordExpired(record, System.nanoTime()) && record.isConfirmed()) {
                 return true;
             }
         }
@@ -469,21 +489,9 @@ public class TeleportData implements Data {
         exemptTicksRemaining = 0;
         ticksSinceTeleportMatch = 1000;
         lastTeleportTarget = null;
+        lastTeleportNanos = 0;
+        mountedEntityId = -1;
         updateExemptState();
-    }
-
-    private int getTeleportTimeoutTicks() {
-        int pingTicks = profile.getConnectionData() != null ? profile.getConnectionData().getClientTickTrans() : 1;
-        return Math.min(pingTicks, 20);
-    }
-
-    /**
-     * Lag-compensated exempt ticks: one-way latency (pingTicks/2) + 4 tick buffer.
-     * Minimum 5 ticks, capped at 20 to prevent abuse on spoofed high-ping.
-     */
-    private int getLagCompensatedExemptTicks() {
-        int pingTicks = profile.getConnectionData() != null ? profile.getConnectionData().getClientTickTrans() : 1;
-        return Math.min(pingTicks, 10);
     }
 
     @Getter
@@ -494,12 +502,12 @@ public class TeleportData implements Data {
         private final float targetYaw;
         private final float targetPitch;
         private final long sendTimestamp;
+        private final long sentNanos = System.nanoTime();
 
         @lombok.Setter
         private boolean confirmed;
         @lombok.Setter
         private long confirmTimestamp;
-        private int ageFlyingTicks;
         @lombok.Setter
         private boolean setback;
 

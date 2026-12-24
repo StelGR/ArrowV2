@@ -302,6 +302,12 @@ public class MovementData implements Data {
     private volatile boolean locationProcessQueued;
 
 
+    public int getSinceTeleportTicks() {
+        // Packet counters alone stall when the client slows its timer.
+        return sinceTeleportTicks <= 3 && !profile.getTeleportData().hasRecentTeleport()
+                ? 4 : sinceTeleportTicks;
+    }
+
     private void processLocationData() {
 
         if (profile.getTeleportData().isTeleporting()) {

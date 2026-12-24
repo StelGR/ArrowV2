@@ -4,33 +4,19 @@ package me.arrow.checks.impl.simulation.fullSim;
 public class AirStrafeEvidence {
     private static final double NOISE_FLOOR = 0.0002D;
     private int count, positive, negative, windows, windowDirection, gap;
-    private double forward;
     private double mean, variance, lastMean, acceleration;
 
     public void reset() {
         count = positive = negative = windows = windowDirection = gap = 0;
-        mean = variance = lastMean = acceleration = forward = 0.0D;
+        mean = variance = lastMean = acceleration = 0.0D;
     }
 
     public void skip() {
-        forward = Math.max(0.0D, forward - 0.025D);
-        acceleration = Math.max(0.0D, acceleration - 0.025D);
+        acceleration = Math.max(0.0D, acceleration - 0.02D);
         if (++gap > 40) reset();
     }
 
     public double getLastMean() { return lastMean; }
-
-    // Repeated overspeed can be concentrated on one tick of each jump.
-    // Keep evidence across legal carry ticks without relying on yaw changes.
-    public boolean sampleSpeed(double actual, double limit) {
-        gap = 0;
-        double excess = actual - limit;
-        if (excess > 0.0002D) forward += Math.min(1.0D, excess * 250.0D);
-        else forward = Math.max(0.0D, forward - 0.025D);
-        if (forward < 3.0D) return false;
-        forward = 2.0D;
-        return true;
-    }
 
     // MovementMath already tried every key direction against drag and yaw.
     // Carry repeated impossible turns across landings, regardless of turn sign.
@@ -42,7 +28,7 @@ public class AirStrafeEvidence {
         if (lockedTurn) acceleration += 1.0D;
         else if (speed > 0.2D && error > Math.max(0.0105D, tolerance)) {
             acceleration += Math.min(7.5D, Math.max(1.0D, error * 50.0D)) / 15.0D;
-        } else acceleration = Math.max(0.0D, acceleration - 0.025D);
+        } else acceleration = Math.max(0.0D, acceleration - 0.02D);
         if (acceleration < 3.0D) return false;
         acceleration = 2.0D;
         return true;
